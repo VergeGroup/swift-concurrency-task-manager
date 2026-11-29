@@ -113,22 +113,21 @@ public final class TaskManager: Sendable {
   }
 
   private struct State: Sendable {
+    
     var isRunning: Bool = true
+    
     var queues: [TaskKey: Deque<TaskNode>] = [:]
+    
     var unfinishedNodes: [UUID: TaskNode] = [:]
 
-    mutating func invalidate(_ queue: Deque<TaskNode>) {
+    // Return the queue so captured values can deinitialize outside the manager lock.
+    mutating func removeQueue(for key: TaskKey) -> Deque<TaskNode>? {
+      guard let queue = queues.removeValue(forKey: key) else { return nil }
       for node in queue {
         if node.invalidate() {
           unfinishedNodes.removeValue(forKey: node.id)
         }
       }
-    }
-
-    // Return the queue so captured values can deinitialize outside the manager lock.
-    mutating func removeQueue(for key: TaskKey) -> Deque<TaskNode>? {
-      guard let queue = queues.removeValue(forKey: key) else { return nil }
-      invalidate(queue)
       return queue
     }
   }
@@ -190,7 +189,11 @@ public final class TaskManager: Sendable {
   /// Call from outside this manager's operations to avoid waiting for the calling
   /// operation itself. The caller controls admission and resumption of paused work.
   public func waitForAll() async {
-    let unfinishedNodes = state.withLock { Array($0.unfinishedNodes.values) }
+    
+    let unfinishedNodes = state.withLock { 
+      $0.unfinishedNodes.values
+    }
+    
     for node in unfinishedNodes {
       await node.waitForCompletion()
     }
@@ -299,7 +302,9 @@ public final class TaskManager: Sendable {
    Cancels tasks for the specified key.
    */
   public func cancel(key: TaskKey) {
-    let removedQueue = state.withLock { $0.removeQueue(for: key) }
+    let removedQueue = state.withLock {
+      $0.removeQueue(for: key) 
+    }
     withExtendedLifetime(removedQueue) {}
   }
 
@@ -308,12 +313,9 @@ public final class TaskManager: Sendable {
    */
   public func cancelAll() {
     let removedQueues = state.withLock { state in
-      let queues = state.queues
-      state.queues.removeAll()
-      for queue in queues.values {
-        state.invalidate(queue)
+      state.queues.keys.compactMap {
+        state.removeQueue(for: $0) 
       }
-      return queues
     }
     withExtendedLifetime(removedQueues) {}
   }
