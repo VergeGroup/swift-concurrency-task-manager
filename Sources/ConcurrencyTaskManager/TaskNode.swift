@@ -31,7 +31,6 @@ struct TaskNode: CustomStringConvertible, Sendable, Equatable {
 
   /// Completes the caller-facing task when this node is invalidated before invocation.
   private let onInvalidation: @Sendable () -> Void
-  private let onCompletion: @Sendable (TaskNode) -> Void
 
   private let taskFactory: @Sendable (TaskNode) async -> Void
   private let label: String
@@ -41,13 +40,11 @@ struct TaskNode: CustomStringConvertible, Sendable, Equatable {
   init(
     label: String = "",
     onInvalidation: @escaping @Sendable () -> Void = {},
-    onCompletion: @escaping @Sendable (TaskNode) -> Void = { _ in },
     @_inheritActorContext taskFactory: @escaping @Sendable @isolated(any) (TaskNode) async -> Void
   ) {
     self.label = label
     self.id = UUID()
     self.onInvalidation = onInvalidation
-    self.onCompletion = onCompletion
     self.taskFactory = taskFactory
     self.state = OSAllocatedUnfairLock(initialState: State())
   }
@@ -68,7 +65,6 @@ struct TaskNode: CustomStringConvertible, Sendable, Equatable {
         await taskFactory(self)
 
         guard let waiters = stateRef.withLock({ $0.finish() }) else { return }
-        self.onCompletion(self)
         for waiter in waiters {
           waiter.resume()
         }
