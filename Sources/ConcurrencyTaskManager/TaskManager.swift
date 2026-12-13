@@ -96,22 +96,6 @@ public final class TaskManager: Sendable {
     }
   }
 
-  public enum Mode: Sendable {
-    /**
-     Cancels the current running task then start a new task.
-     */
-    case dropCurrent
-    /**
-     Waits the current task finished then start a new task.
-     */
-    case waitInCurrent
-
-    /// Discards the new operation if the key already has running or queued work.
-    ///
-    /// The returned task is cancelled and its value throws `CancellationError`.
-    case dropIfBusy
-  }
-
   private struct State: Sendable {
     
     var isRunning: Bool = true
@@ -215,7 +199,7 @@ public final class TaskManager: Sendable {
   public func task<Return>(
     label: String = "",
     key: TaskKey,
-    mode: Mode,
+    mode: some TaskMode,
     priority: TaskPriority = .userInitiated,
     @_inheritActorContext _ operation: @Sendable @escaping @isolated(any) () async throws -> Return
   ) -> Task<Return, Error> {
@@ -260,18 +244,13 @@ public final class TaskManager: Sendable {
     }
 
     let removedQueue = state.withLock { state -> Deque<TaskNode>? in
-      let removedQueue: Deque<TaskNode>?
-      switch mode {
-      case .dropCurrent:
-        removedQueue = state.removeQueue(for: key)
-      case .waitInCurrent:
-        removedQueue = nil
-      case .dropIfBusy:
-        guard state.queues[key] == nil else {
-          newNode.invalidate()
-          return nil
-        }
-        removedQueue = nil
+      var context = TaskSubmissionContext(taskCount: state.queues[key]?.count ?? 0)
+      mode.submit(&context)
+
+      let removedQueue = context.cancelsCurrent ? state.removeQueue(for: key) : nil
+      guard context.shouldEnqueue else {
+        newNode.invalidate()
+        return removedQueue
       }
 
       state.unfinishedNodes[newNode.id] = newNode
@@ -291,7 +270,7 @@ public final class TaskManager: Sendable {
   public func taskDetached<Return>(
     label: String = "",
     key: TaskKey,
-    mode: Mode,
+    mode: some TaskMode,
     priority: TaskPriority = .userInitiated,
     _ action: @Sendable @escaping () async throws -> Return
   ) -> Task<Return, Error> {
