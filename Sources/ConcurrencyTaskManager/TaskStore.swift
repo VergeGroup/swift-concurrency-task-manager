@@ -5,17 +5,20 @@ import Foundation
 struct TaskStore: Sendable {
   private struct Registrations: Sendable {
     var nodes: [UUID: TaskNode] = [:]
-    // The latest registration already waits for its predecessors. If it is
-    // removed early, fall back to a snapshot of the remaining registrations.
-    var latest: UUID?
+    // A single wait is sufficient only when this node depends on all other
+    // registrations for the key, directly or through a previous barrier.
+    var barrier: UUID?
 
-    mutating func insert(_ node: TaskNode) {
+    mutating func insert(_ node: TaskNode, dependencies: [UUID: TaskCompletion]) {
+      let followsBarrier = barrier.map { dependencies[$0] != nil } ?? false
+      let coversAll = followsBarrier || (dependencies.count >= nodes.count
+        && nodes.keys.allSatisfy { dependencies[$0] != nil })
+      barrier = coversAll ? node.id : nil
       nodes[node.id] = node
-      latest = node.id
     }
 
     mutating func remove(_ id: UUID) -> TaskNode? {
-      if latest == id { latest = nil }
+      if barrier == id { barrier = nil }
       return nodes.removeValue(forKey: id)
     }
   }
@@ -81,14 +84,15 @@ struct TaskStore: Sendable {
     for query: some TaskQuery, excluding cancelled: [UUID: TaskNode]
   ) -> [TaskNode] {
     if let query = query as? TaskKeyQuery, let entry = registrations[query.key],
-       let latest = entry.latest, cancelled[latest] == nil, let node = entry.nodes[latest] {
+       let barrier = entry.barrier, cancelled[barrier] == nil, let node = entry.nodes[barrier] {
       return [node]
     }
     return matching(query, excluding: cancelled)
   }
 
-  mutating func insert(_ node: TaskNode) {
-    registrations[node.metadata.key, default: Registrations()].insert(node)
+  mutating func insert(_ node: TaskNode, dependencies: [UUID: TaskCompletion]) {
+    node.setDependencies(Array(dependencies.values))
+    registrations[node.metadata.key, default: Registrations()].insert(node, dependencies: dependencies)
   }
 
   private mutating func remove(key: TaskKey, id: UUID) -> TaskNode? {

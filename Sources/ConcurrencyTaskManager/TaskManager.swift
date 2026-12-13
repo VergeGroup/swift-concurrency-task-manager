@@ -6,9 +6,9 @@ public protocol TaskKeyType {
 }
 
 /**
- A shared key that groups tasks for queries and execution ordering within a manager.
+ A shared key that groups tasks for queries within a manager.
 
- Multiple tasks can share a key. With `.waitInCurrent`, they run in submission order.
+ Multiple tasks can share a key and run concurrently. With `.waitInCurrent`, they run in submission order.
  Use the returned task handle to cancel one operation or `cancel(key:)` to cancel the group.
 
  ```swift
@@ -148,7 +148,7 @@ public final class TaskManager: Sendable {
   /// must cooperate with cancellation across its own suspension points.
   /// - Parameters:
   ///   - label: Label for queries and debugging
-  ///   - key: Shared key for ordering and querying related tasks.
+  ///   - key: Shared key for querying related tasks. The mode determines execution order.
   ///   - mode: How to handle existing work and the new submission.
   ///   - priority: Priority of the worker that waits and invokes the operation.
   ///   - operation: Work to perform after all selected dependencies finish.
@@ -213,8 +213,7 @@ public final class TaskManager: Sendable {
       let submission = TaskSubmissionContext.resolve(key: key, mode: mode, store: store)
       var actions = store.cancel(submission.cancellations.values)
       if submission.shouldEnqueue {
-        newNode.setDependencies(Array(submission.dependencies.values))
-        store.insert(newNode)
+        store.insert(newNode, dependencies: submission.dependencies)
       } else if let discard = newNode.prepareInvalidation() {
         actions.append(discard)
       }

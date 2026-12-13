@@ -75,7 +75,7 @@ extension TaskMode where Self == Limit {
     #expect(try await next.value == 3)
   }
 
-  @Test func customLimitCountsRunningAndWaitingWorkPerKey() async throws {
+  @Test func customLimitAllowsConcurrentWorkUpToTheLimitPerKey() async throws {
     let manager = TaskManager()
     let release = NonCooperativeGate()
 
@@ -83,13 +83,19 @@ extension TaskMode where Self == Limit {
       await release.wait()
       return 1
     }
-    let second = manager.task(key: "a", mode: .limit(2)) { 2 }
+    let secondStarted = UnfairLockAtomic(false)
+    let second = manager.task(key: "a", mode: .limit(2)) {
+      secondStarted.value = true
+      await release.wait()
+      return 2
+    }
     let rejected = manager.taskDetached(key: "a", mode: .limit(2)) {
       Issue.record("Rejected operation ran")
     }
     let independent = manager.task(key: "b", mode: .limit(2)) { 3 }
 
     #expect(rejected.isCancelled)
+    #expect(await waitUntil { secondStarted.value })
     await release.open()
     await #expect(throws: CancellationError.self) { try await rejected.value }
     #expect(try await first.value == 1)

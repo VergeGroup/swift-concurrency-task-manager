@@ -28,6 +28,65 @@ private struct ReplaceOtherUploads: TaskMode {
 
 @Suite struct TaskQueryTests {
 
+  @Test func explicitQueriesIgnoreUnmatchedWorkSharingTheKey() async throws {
+    let manager = TaskManager()
+    let release = NonCooperativeGate()
+    let first = manager.task(label: "save", key: "document", mode: .waitInCurrent) {
+      await release.wait()
+    }
+    let completed = UnfairLockAtomic(0)
+    let modes: [any TaskMode] = [
+      .waitInCurrent(query: .label("upload")),
+      .dropIfBusy(query: .label("upload")),
+      .dropCurrent(query: .label("upload")),
+    ]
+    for mode in modes {
+      manager.task(key: "document", mode: mode) {
+        completed.modify { $0 += 1 }
+      }
+    }
+
+    #expect(await waitUntil { completed.value == modes.count })
+    #expect(!first.isCancelled)
+    await release.open()
+    try await first.value
+    await manager.waitForAll()
+  }
+
+  @Test(arguments: [true, false])
+  func defaultWaitJoinsAllConcurrentWorkOnTheKey(releaseLatestFirst: Bool) async throws {
+    let manager = TaskManager()
+    let firstGate = NonCooperativeGate()
+    let secondGate = NonCooperativeGate()
+    let started = UnfairLockAtomic(0)
+    let finished = UnfairLockAtomic(0)
+    let first = manager.task(key: "shared", mode: .waitInCurrent) {
+      started.modify { $0 += 1 }
+      await firstGate.wait()
+      finished.modify { $0 += 1 }
+    }
+    let second = manager.task(key: "shared", mode: .dropIfBusy(query: .label("other"))) {
+      started.modify { $0 += 1 }
+      await secondGate.wait()
+      finished.modify { $0 += 1 }
+    }
+    let joined = UnfairLockAtomic(false)
+    let last = manager.task(key: "shared", mode: .waitInCurrent) {
+      joined.value = true
+      return finished.value
+    }
+    #expect(await waitUntil { started.value == 2 })
+    await (releaseLatestFirst ? secondGate : firstGate).open()
+    #expect(await waitUntil { finished.value == 1 })
+    let ranEarly = await waitUntil(timeoutMilliseconds: 100) { joined.value }
+    #expect(!ranEarly)
+    await firstGate.open()
+    await secondGate.open()
+    try await first.value
+    try await second.value
+    #expect(try await last.value == 2)
+  }
+
   @Test func sharedKeySelectsEveryRegistrationWhileHandleCancelsOnlyOne() async {
     let manager = TaskManager()
     let release = NonCooperativeGate()

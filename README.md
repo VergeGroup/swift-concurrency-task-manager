@@ -43,7 +43,7 @@ Or add it through Xcode:
 
 ### TaskKey
 
-A `TaskKey` groups related tasks for queries and execution ordering within a manager. Multiple tasks can share a key. With `.waitInCurrent`, they run in submission order.
+A `TaskKey` groups related tasks for queries within a manager. The mode controls execution order. Tasks sharing a key can run concurrently, or you can use `.waitInCurrent` to run them in submission order.
 
 For example, if three saves share the key `"document"` and all three are still registered, `manager.count(query: .key("document"))` returns 3. Calling `manager.cancel(key: "document")` cancels all three. To cancel just one save, call `cancel()` on its returned task handle.
 
@@ -70,7 +70,7 @@ let key = TaskKey.code() // Uses file:line:column
 TaskManager provides three built-in modes.
 
 - **`.dropCurrent`** - Cancels running and queued work for the key before accepting the new task
-- **`.waitInCurrent`** - Queues the new task to run after existing tasks complete
+- **`.waitInCurrent`** - Waits for all earlier operations still registered under the same key
 - **`.dropIfBusy`** - Discards the new task if the same key already has running or queued work. The submitted operation is never invoked, and awaiting the returned task's `value` throws `CancellationError`.
 
 ### Task Queries
@@ -95,7 +95,7 @@ manager.task(key: "export", mode: .waitInCurrent(query: .label("upload"))) {
 
 Every built-in mode stores a query. The shorthand `.dropCurrent` means `.dropCurrent(query: .sameKey)`, and the same default applies to `.waitInCurrent` and `.dropIfBusy`. The manager resolves `.sameKey` on each submission, so you can reuse one mode across keys. For a standalone call such as `manager.cancel(query: .key("photo-1"))`, supply the key explicitly.
 
-Each accepted operation also waits for earlier work still registered under its own key. Passing a query does not change its key.
+An explicit query replaces the default `.sameKey` condition. For example, `.dropCurrent(query: .label("search"))` cancels searches across keys. A save with the same key and a different label can continue alongside the new search.
 
 Swift infers the concrete query type. For explicit annotations, use `DropCurrent<SameKeyQuery>` for `DropCurrent()`, `DropCurrent<TaskKeyQuery>` for a fixed key, or `DropCurrent<TaskLabelQuery>` for a label. Use `any TaskMode` to store different kinds of modes together.
 
@@ -121,7 +121,7 @@ manager.cancel(query: PhotoUploads())
 
 ### Custom Modes
 
-Implement `TaskMode` to decide which submissions to accept. For example, this mode limits the total number of running and queued tasks per key.
+Implement `TaskMode` to decide which submissions to accept. For example, this mode admits up to `count` operations per key and lets them run concurrently.
 
 ```swift
 struct Limit: TaskMode {
@@ -142,6 +142,8 @@ manager.task(key: "upload", mode: Limit(count: 3)) {
 ```
 
 The manager calls `submit` synchronously under its lock. Keep it brief and avoid calling back into the manager. The manager applies the recorded actions once when `submit` returns. The last call to `enqueue()` or `discard()` wins, with discard as the default. Calling `cancelCurrent()` independently cancels all existing work for the key and resets the context's count to zero.
+
+`context.enqueue()` accepts the operation without adding dependencies. If your custom mode relied on automatic same-key ordering, call `context.waitFor(query: .sameKey)` before `context.enqueue()`. You can call `waitFor(query:)` more than once to wait for multiple sets of operations.
 
 Use `context.exists(query:)`, `count(query:)`, `cancel(query:)` and `waitFor(query:)` to combine decisions. `context.sameKey` is shorthand for `.key(context.key)`. A cancellation hides matches from subsequent queries in that submission. A wait recorded before a cancellation is preserved. No action ever selects the new operation itself.
 
@@ -366,7 +368,7 @@ The main class that manages task execution with thread-safe operations.
 
 ### TaskKey
 
-Groups related tasks for queries and execution ordering.
+Groups related tasks for queries.
 
 #### Initialization
 
