@@ -30,9 +30,9 @@ extension TaskMode where Self == Limit {
     let _: DropIfBusy<AllTasksQuery> = reject
 
     let modes: [any TaskMode] = [DropCurrent(), WaitInCurrent(), DropIfBusy()]
-    #expect(modes[0] is DropCurrent<TaskKeyQuery>)
-    #expect(modes[1] is WaitInCurrent<TaskKeyQuery>)
-    #expect(modes[2] is DropIfBusy<TaskKeyQuery>)
+    #expect(modes[0] is DropCurrent<SameKeyQuery>)
+    #expect(modes[1] is WaitInCurrent<SameKeyQuery>)
+    #expect(modes[2] is DropIfBusy<SameKeyQuery>)
   }
 
   @Test @MainActor func modesAcceptRuntimeSelectedQueries() async throws {
@@ -49,6 +49,30 @@ extension TaskMode where Self == Limit {
     await expectCancellation(from: rejected)
     #expect(try await waiting.value == 1)
     #expect(try await replacement.value == 2)
+  }
+
+  @Test @MainActor func sameKeyIsResolvedForEachSubmission() async throws {
+    let manager = TaskManager()
+    let replace = DropCurrent(query: .sameKey)
+    let first = manager.task(key: "a", mode: replace) {
+      Issue.record("Replaced operation ran")
+    }
+    let other = manager.task(key: "b", mode: replace) { 1 }
+    let latest = manager.task(key: "a", mode: .dropCurrent(query: .sameKey)) { 2 }
+    let rejected = manager.task(key: "b", mode: .dropIfBusy(query: .sameKey)) {
+      Issue.record("Rejected operation ran")
+    }
+    let next = manager.task(key: "a", mode: .waitInCurrent(query: .sameKey)) { 3 }
+
+    #expect(first.isCancelled)
+    #expect(rejected.isCancelled)
+    #expect(manager.count(query: .key("a")) == 2)
+    #expect(manager.count(query: .key("b")) == 1)
+    await expectCancellation(from: first)
+    await expectCancellation(from: rejected)
+    #expect(try await other.value == 1)
+    #expect(try await latest.value == 2)
+    #expect(try await next.value == 3)
   }
 
   @Test func customLimitCountsRunningAndWaitingWorkPerKey() async throws {

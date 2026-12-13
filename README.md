@@ -93,9 +93,11 @@ manager.task(key: "export", mode: .waitInCurrent(query: .label("upload"))) {
 - `.dropCurrent(query:)` cancels matching registrations before starting the new operation. Cancellation is cooperative, so cleanup may overlap with the replacement.
 - `.dropIfBusy(query:)` rejects the new operation if anything matches. The check and registration are atomic.
 
-Each accepted operation also waits for earlier work still registered under its own key. Passing a query does not change its key. Omitting the query selects the same key by default.
+Every built-in mode stores a query. The shorthand `.dropCurrent` means `.dropCurrent(query: .sameKey)`, and the same default applies to `.waitInCurrent` and `.dropIfBusy`. The manager resolves `.sameKey` on each submission, so you can reuse one mode across keys. For a standalone call such as `manager.cancel(query: .key("photo-1"))`, supply the key explicitly.
 
-The built-in modes preserve the concrete query type. Swift infers it for calls such as `DropCurrent()` and `.dropCurrent(query: .label("search"))`. If you write the mode type explicitly, use `DropCurrent<TaskKeyQuery>` for the default or `DropCurrent<TaskLabelQuery>` for a label. Use `any TaskMode` to store different kinds of modes together.
+Each accepted operation also waits for earlier work still registered under its own key. Passing a query does not change its key.
+
+Swift infers the concrete query type. For explicit annotations, use `DropCurrent<SameKeyQuery>` for `DropCurrent()`, `DropCurrent<TaskKeyQuery>` for a fixed key, or `DropCurrent<TaskLabelQuery>` for a label. Use `any TaskMode` to store different kinds of modes together.
 
 ```swift
 let count = manager.count(query: .label("upload"))

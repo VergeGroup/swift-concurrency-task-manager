@@ -21,6 +21,7 @@ public struct TaskSubmissionContext: ~Copyable {
 
   private let store: TaskStore
   private var submission = Submission()
+  private var waitsForSameKey = false
 
   private init(key: TaskKey, store: TaskStore) {
     self.key = key
@@ -31,32 +32,36 @@ public struct TaskSubmissionContext: ~Copyable {
   static func resolve(key: TaskKey, mode: some TaskMode, store: TaskStore) -> Submission {
     var context = TaskSubmissionContext(key: key, store: store)
     mode.submit(&context)
-    if context.submission.shouldEnqueue {
+    if context.submission.shouldEnqueue && !context.waitsForSameKey {
       // Reuse of a key is serial even for custom modes that only call enqueue().
-      context.waitFor(query: context.sameKey)
+      context.waitFor(query: .sameKey)
     }
     return context.submission
   }
 
-  public func exists(query: some TaskQuery) -> Bool {
-    store.exists(query, excluding: submission.cancellations)
+  public func exists(query: some TaskSubmissionQuery) -> Bool {
+    store.exists(query.resolve(for: key), excluding: submission.cancellations)
   }
 
-  public func count(query: some TaskQuery) -> Int {
-    store.count(query, excluding: submission.cancellations)
+  public func count(query: some TaskSubmissionQuery) -> Int {
+    store.count(query.resolve(for: key), excluding: submission.cancellations)
   }
 
   /// Wait for the current matches to finish, irrespective of their results.
   /// Later registrations do not extend this wait.
-  public mutating func waitFor(query: some TaskQuery) {
-    for node in store.dependencies(for: query, excluding: submission.cancellations) {
+  public mutating func waitFor(query: some TaskSubmissionQuery) {
+    let resolved = query.resolve(for: key)
+    if let target = resolved as? TaskKeyQuery, target.key == key {
+      waitsForSameKey = true
+    }
+    for node in store.dependencies(for: resolved, excluding: submission.cancellations) {
       submission.dependencies[node.id] = node.completion
     }
   }
 
   /// Cancel the matches. Subsequent queries in this submission exclude them.
-  public mutating func cancel(query: some TaskQuery) {
-    for node in store.matching(query, excluding: submission.cancellations) {
+  public mutating func cancel(query: some TaskSubmissionQuery) {
+    for node in store.matching(query.resolve(for: key), excluding: submission.cancellations) {
       submission.cancellations[node.id] = node
     }
   }
@@ -76,43 +81,35 @@ public struct TaskSubmissionContext: ~Copyable {
   }
 }
 
-public struct DropCurrent<Query: TaskQuery>: TaskMode {
-  private let query: Query?
+public struct DropCurrent<Query: TaskSubmissionQuery>: TaskMode {
+  private let query: Query
 
-  public init() where Query == TaskKeyQuery { query = nil }
-  public init(query: Query) { self.query = query }
+  public init(query: Query = .sameKey) { self.query = query }
 
   public func submit(_ context: inout TaskSubmissionContext) {
-    if let query {
-      context.cancel(query: query)
-    } else {
-      context.cancelCurrent()
-    }
+    context.cancel(query: query)
     context.enqueue()
   }
 }
 
-public struct WaitInCurrent<Query: TaskQuery>: TaskMode {
-  private let query: Query?
+public struct WaitInCurrent<Query: TaskSubmissionQuery>: TaskMode {
+  private let query: Query
 
-  public init() where Query == TaskKeyQuery { query = nil }
-  public init(query: Query) { self.query = query }
+  public init(query: Query = .sameKey) { self.query = query }
 
   public func submit(_ context: inout TaskSubmissionContext) {
-    if let query { context.waitFor(query: query) }
+    context.waitFor(query: query)
     context.enqueue()
   }
 }
 
-public struct DropIfBusy<Query: TaskQuery>: TaskMode {
-  private let query: Query?
+public struct DropIfBusy<Query: TaskSubmissionQuery>: TaskMode {
+  private let query: Query
 
-  public init() where Query == TaskKeyQuery { query = nil }
-  public init(query: Query) { self.query = query }
+  public init(query: Query = .sameKey) { self.query = query }
 
   public func submit(_ context: inout TaskSubmissionContext) {
-    let busy = query.map { context.exists(query: $0) } ?? context.isBusy
-    if busy {
+    if context.exists(query: query) {
       context.discard()
     } else {
       context.enqueue()
@@ -120,7 +117,7 @@ public struct DropIfBusy<Query: TaskQuery>: TaskMode {
   }
 }
 
-extension TaskMode where Self == DropCurrent<TaskKeyQuery> {
+extension TaskMode where Self == DropCurrent<SameKeyQuery> {
   /// Cancels all running and waiting operations with the same key and accepts the new one.
   ///
   /// Use this for search suggestions when only the latest request matters.
@@ -135,13 +132,13 @@ extension TaskMode {
   /// For example, `.dropCurrent(query: .label("search"))` replaces searches across keys.
   /// Unmatched operations keep running or waiting. The new operation waits behind
   /// any of them that share its key. Cancelled work may still be cleaning up when it starts.
-  public static func dropCurrent<Query: TaskQuery>(query: Query) -> DropCurrent<Query>
+  public static func dropCurrent<Query: TaskSubmissionQuery>(query: Query) -> DropCurrent<Query>
   where Self == DropCurrent<Query> {
     .init(query: query)
   }
 }
 
-extension TaskMode where Self == WaitInCurrent<TaskKeyQuery> {
+extension TaskMode where Self == WaitInCurrent<SameKeyQuery> {
   /// Runs the new operation after earlier operations registered under the same key finish.
   ///
   /// Use this to save edits in submission order. An earlier failure does not
@@ -157,13 +154,13 @@ extension TaskMode {
   /// uploads registered at submission time. Later uploads do not extend the wait.
   /// The export can run even if an upload fails. A cancelled running upload must
   /// finish its cleanup before the export can start.
-  public static func waitInCurrent<Query: TaskQuery>(query: Query) -> WaitInCurrent<Query>
+  public static func waitInCurrent<Query: TaskSubmissionQuery>(query: Query) -> WaitInCurrent<Query>
   where Self == WaitInCurrent<Query> {
     .init(query: query)
   }
 }
 
-extension TaskMode where Self == DropIfBusy<TaskKeyQuery> {
+extension TaskMode where Self == DropIfBusy<SameKeyQuery> {
   /// Skips the new operation if any operation with the same key is running or waiting.
   ///
   /// Use this to ignore repeated refresh requests while a refresh is pending.
@@ -179,7 +176,7 @@ extension TaskMode {
   /// is pending on any key. Existing work continues, and awaiting the skipped
   /// task's `value` throws `CancellationError`. If nothing matches, the new operation
   /// is accepted and waits behind any earlier work sharing its key.
-  public static func dropIfBusy<Query: TaskQuery>(query: Query) -> DropIfBusy<Query>
+  public static func dropIfBusy<Query: TaskSubmissionQuery>(query: Query) -> DropIfBusy<Query>
   where Self == DropIfBusy<Query> {
     .init(query: query)
   }
