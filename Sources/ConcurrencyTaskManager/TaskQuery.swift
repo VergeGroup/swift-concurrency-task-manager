@@ -1,7 +1,6 @@
 /// Immutable properties of an operation visible to a query.
 public struct TaskMetadata: Sendable {
   public let key: TaskKey
-  public let label: String
 }
 
 /// A query that can use the key of the operation being submitted.
@@ -41,11 +40,6 @@ public struct TaskKeyQuery: TaskQuery {
   public func matches(_ task: TaskMetadata) -> Bool { task.key == key }
 }
 
-public struct TaskLabelQuery: TaskQuery {
-  let label: String
-  public func matches(_ task: TaskMetadata) -> Bool { task.label == label }
-}
-
 public struct AllTasksQuery: TaskQuery {
   public func matches(_ task: TaskMetadata) -> Bool { true }
 }
@@ -58,10 +52,6 @@ extension TaskSubmissionQuery where Self == SameKeyQuery {
 extension TaskSubmissionQuery where Self == TaskKeyQuery {
   /// Matches every registered operation sharing the given key.
   public static func key(_ key: TaskKey) -> Self { .init(key: key) }
-}
-
-extension TaskSubmissionQuery where Self == TaskLabelQuery {
-  public static func label(_ label: String) -> Self { .init(label: label) }
 }
 
 extension TaskSubmissionQuery where Self == AllTasksQuery {

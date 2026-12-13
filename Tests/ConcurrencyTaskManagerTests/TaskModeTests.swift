@@ -39,10 +39,10 @@ extension TaskMode where Self == Limit {
     // Infer the mode before checking its type so the expected type cannot
     // influence overload resolution.
     func infer<Mode: TaskMode>(_ mode: Mode) -> Mode { mode }
-    let drop = infer(.dropCurrent(query: .label("search")))
+    let drop = infer(.dropCurrent(query: .key("search")))
     let wait = infer(.waitInCurrent(query: .key("save")))
     let reject = infer(.dropIfBusy(query: .all))
-    let _: DropCurrent<TaskLabelQuery> = drop
+    let _: DropCurrent<TaskKeyQuery> = drop
     let _: WaitInCurrent<TaskKeyQuery> = wait
     let _: DropIfBusy<AllTasksQuery> = reject
 
@@ -54,8 +54,8 @@ extension TaskMode where Self == Limit {
 
   @Test @MainActor func modesAcceptRuntimeSelectedQueries() async throws {
     let manager = TaskManager()
-    let query: any TaskQuery = .label("upload")
-    let first = manager.task(label: "upload", key: "a", mode: .waitInCurrent) {
+    let query: any TaskQuery = .key("a")
+    let first = manager.task(key: "a", mode: .waitInCurrent) {
       Issue.record("Replaced operation ran")
     }
     let rejected = manager.task(key: "b", mode: .dropIfBusy(query: query)) {}

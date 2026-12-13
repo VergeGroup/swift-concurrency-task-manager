@@ -1,24 +1,26 @@
 import ConcurrencyTaskManager
 import Testing
 
-private struct OtherUploads: TaskQuery {
-  let except: TaskKey
+private struct MatchingKeys: TaskQuery {
+  let keys: Set<TaskKey>
 
   func matches(_ task: TaskMetadata) -> Bool {
-    task.label == "upload" && task.key != except
+    keys.contains(task.key)
   }
 }
 
-private struct ReplaceOtherUploads: TaskMode {
+private struct ReplaceUploads: TaskMode {
+  let keys: Set<TaskKey>
+
   func submit(_ context: inout TaskSubmissionContext) {
-    let query = OtherUploads(except: context.key)
+    let query = MatchingKeys(keys: keys.subtracting([context.key]))
     #expect(context.count(query: query) == 2)
     context.cancel(query: query)
     let stillMatches = context.exists(query: query)
     #expect(!stillMatches)
     #expect(context.count(query: .all) == 2)
     #expect(context.taskCount == 1)
-    context.cancel(query: .label("upload"))
+    context.cancel(query: .sameKey)
     let busy = context.isBusy
     #expect(!busy)
     #expect(context.count(query: .all) == 1)
@@ -31,14 +33,14 @@ private struct ReplaceOtherUploads: TaskMode {
   @Test func explicitQueriesIgnoreUnmatchedWorkSharingTheKey() async throws {
     let manager = TaskManager()
     let release = NonCooperativeGate()
-    let first = manager.task(label: "save", key: "document", mode: .waitInCurrent) {
+    let first = manager.task(key: "document", mode: .waitInCurrent) {
       await release.wait()
     }
     let completed = UnfairLockAtomic(0)
     let modes: [any TaskMode] = [
-      .waitInCurrent(query: .label("upload")),
-      .dropIfBusy(query: .label("upload")),
-      .dropCurrent(query: .label("upload")),
+      .waitInCurrent(query: .key("upload")),
+      .dropIfBusy(query: .key("upload")),
+      .dropCurrent(query: .key("upload")),
     ]
     for mode in modes {
       manager.task(key: "document", mode: mode) {
@@ -110,17 +112,19 @@ private struct ReplaceOtherUploads: TaskMode {
 
   @Test @MainActor func customQuerySeesEarlierCancellationsInTheSameSubmission() async throws {
     let manager = TaskManager()
-    let uploads = ["a", "b", "c"].map { key in
-      manager.task(label: "upload", key: TaskKey(key), mode: .waitInCurrent) { @MainActor in
+    let keys: Set<TaskKey> = ["a", "b", "c"]
+    let uploads = keys.map { key in
+      manager.task(key: key, mode: .waitInCurrent) { @MainActor in
         Issue.record("Replaced upload ran")
       }
     }
-    let save = manager.task(label: "save", key: "a", mode: .waitInCurrent) { 1 }
-    let replacement = manager.task(key: "b", mode: ReplaceOtherUploads()) { 2 }
+    let save = manager.task(key: "save", mode: .waitInCurrent) { 1 }
+    let replacement = manager.task(key: "b", mode: ReplaceUploads(keys: keys)) { 2 }
 
     #expect(manager.count(query: .all) == 2)
-    #expect(manager.count(query: .key("a")) == 1)
-    #expect(!manager.exists(query: .label("upload")))
+    #expect(manager.count(query: .key("save")) == 1)
+    #expect(manager.count(query: MatchingKeys(keys: keys)) == 1)
+    #expect(!manager.isRunning(for: "a"))
     #expect(!manager.isRunning(for: "c"))
     for task in uploads { await expectCancellation(from: task) }
     #expect(try await save.value == 1)
@@ -131,16 +135,17 @@ private struct ReplaceOtherUploads: TaskMode {
 
   @Test @MainActor func queryModesSelectAcrossKeysBeforeOperationEntry() async throws {
     let manager = TaskManager()
-    let upload = manager.task(label: "upload", key: "a", mode: .waitInCurrent) { 1 }
-    let keep = manager.task(label: "keep", key: "a", mode: .waitInCurrent) { 2 }
-    let rejected = manager.taskDetached(key: "b", mode: .dropIfBusy(query: .label("upload"))) {
+    let uploads = MatchingKeys(keys: ["a", "b"])
+    let upload = manager.task(key: "a", mode: .waitInCurrent) { 1 }
+    let keep = manager.task(key: "keep", mode: .waitInCurrent) { 2 }
+    let rejected = manager.taskDetached(key: "b", mode: .dropIfBusy(query: uploads)) {
       Issue.record("Should have rejected this submission")
     }
     #expect(rejected.isCancelled)
-    let replacement = manager.task(label: "upload", key: "b", mode: .dropCurrent(query: .label("upload"))) { 3 }
+    let replacement = manager.task(key: "b", mode: .dropCurrent(query: uploads)) { 3 }
     #expect(upload.isCancelled)
     #expect(!keep.isCancelled)
-    #expect(manager.count(query: .label("upload")) == 1)
+    #expect(manager.count(query: uploads) == 1)
     await expectCancellation(from: upload)
     await expectCancellation(from: rejected)
     #expect(try await keep.value == 2)
@@ -155,20 +160,21 @@ private struct ReplaceOtherUploads: TaskMode {
     let completed = UnfairLockAtomic(0)
     let observed = UnfairLockAtomic<Int?>(nil)
 
-    manager.task(label: "upload", key: "a", mode: .waitInCurrent) {
+    manager.task(key: "a", mode: .waitInCurrent) {
       await firstGate.wait()
       completed.modify { $0 += 1 }
       throw CancellationError()
     }
-    manager.task(label: "upload", key: "b", mode: .waitInCurrent) {
+    manager.task(key: "b", mode: .waitInCurrent) {
       await secondGate.wait()
       completed.modify { $0 += 1 }
     }
-    manager.task(label: "unrelated", key: "c", mode: .waitInCurrent) { await laterGate.wait() }
-    let export = manager.task(label: "upload", key: "export", mode: .waitInCurrent(query: .label("upload"))) {
+    manager.task(key: "c", mode: .waitInCurrent) { await laterGate.wait() }
+    let uploads = MatchingKeys(keys: ["a", "b", "d"])
+    let export = manager.task(key: "export", mode: .waitInCurrent(query: uploads)) {
       observed.value = completed.value
     }
-    manager.task(label: "upload", key: "d", mode: .waitInCurrent) { await laterGate.wait() }
+    manager.task(key: "d", mode: .waitInCurrent) { await laterGate.wait() }
 
     await firstGate.open()
     #expect(await waitUntil { completed.value == 1 })
@@ -187,7 +193,7 @@ private struct ReplaceOtherUploads: TaskMode {
     let headStarted = NonCooperativeGate()
     let headFinished = UnfairLockAtomic(false)
     let tailStarted = UnfairLockAtomic(false)
-    let head = manager.task(label: "head", key: "a", mode: .waitInCurrent) {
+    let head = manager.task(key: "a", mode: .waitInCurrent) {
       await headStarted.open()
       await gate.wait()
       headFinished.value = true
@@ -195,7 +201,7 @@ private struct ReplaceOtherUploads: TaskMode {
     await headStarted.wait()
 
     let middleKey: TaskKey = sameKey ? "a" : "b"
-    let middle = manager.task(label: "middle", key: middleKey, mode: .waitInCurrent(query: .key("a"))) {
+    let middle = manager.task(key: middleKey, mode: .waitInCurrent(query: .key("a"))) {
       Issue.record("Cancelled middle operation ran")
     }
     let tail = manager.task(key: sameKey ? "a" : "c", mode: .waitInCurrent(query: .key(middleKey))) {
@@ -203,7 +209,8 @@ private struct ReplaceOtherUploads: TaskMode {
       tailStarted.value = true
     }
 
-    manager.cancel(query: .label("middle"))
+    middle.cancel()
+    await expectCancellation(from: middle)
     #expect(middle.isCancelled)
     #expect(!head.isCancelled)
     #expect(!tail.isCancelled)
@@ -211,7 +218,6 @@ private struct ReplaceOtherUploads: TaskMode {
     #expect(!overtookHead)
     await gate.open()
     try await head.value
-    await expectCancellation(from: middle)
     try await tail.value
     #expect(tailStarted.value)
   }
@@ -310,16 +316,16 @@ private struct ReplaceOtherUploads: TaskMode {
       await release.wait()
       events.modify { $0.append(1) }
     }
-    let removed = manager.task(label: "obsolete", key: "same", mode: .waitInCurrent) {
+    let removed = manager.task(key: "same", mode: .waitInCurrent) {
       Issue.record("Unexpected invocation")
     }
-    manager.cancel(query: .label("obsolete"))
+    removed.cancel()
+    await expectCancellation(from: removed)
     let last = manager.task(key: "same", mode: .waitInCurrent) {
       events.modify { $0.append(2) }
     }
     await release.open()
     try await first.value
-    await expectCancellation(from: removed)
     try await last.value
     #expect(events.value == [1, 2])
   }
@@ -331,7 +337,7 @@ private struct ReplaceOtherUploads: TaskMode {
     await withTaskGroup(of: Void.self) { group in
       for _ in 0..<64 {
         group.addTask {
-          manager.task(label: "upload", key: .distinct(), mode: .dropIfBusy(query: .label("upload"))) {
+          manager.task(key: .distinct(), mode: .dropIfBusy(query: .all)) {
             await release.wait()
             invocations.modify { $0 += 1 }
           }

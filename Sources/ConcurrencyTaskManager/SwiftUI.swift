@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// Declare a local task manager as a private property of a view to manage work
 /// started by user interactions. Tasks with the same key follow the execution
-/// mode you pass to ``TaskManager/task(label:key:mode:priority:_:)``:
+/// mode you pass to ``TaskManager/task(key:mode:priority:_:)``.
 ///
 /// ```swift
 /// struct RefreshButton: View {

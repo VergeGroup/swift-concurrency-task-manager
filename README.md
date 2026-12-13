@@ -79,13 +79,13 @@ TaskManager provides four built-in modes.
 Use a query to select earlier operations across keys. For example, wait for the uploads that were registered when the export was submitted.
 
 ```swift
-manager.task(label: "upload", key: "photo-1", mode: .waitInCurrent) {
+manager.task(key: "uploads", mode: .concurrent) {
     try await uploadFirstPhoto()
 }
-manager.task(label: "upload", key: "photo-2", mode: .waitInCurrent) {
+manager.task(key: "uploads", mode: .concurrent) {
     try await uploadSecondPhoto()
 }
-manager.task(key: "export", mode: .waitInCurrent(query: .label("upload"))) {
+manager.task(key: "export", mode: .waitInCurrent(query: .key("uploads"))) {
     try await exportAlbum()
 }
 ```
@@ -94,30 +94,32 @@ manager.task(key: "export", mode: .waitInCurrent(query: .label("upload"))) {
 - `.dropCurrent(query:)` cancels matching registrations before starting the new operation. Cancellation is cooperative, so cleanup may overlap with the replacement.
 - `.dropIfBusy(query:)` rejects the new operation if anything matches. The check and registration are atomic.
 
-`.concurrent` takes no query. The shorthand `.dropCurrent` means `.dropCurrent(query: .sameKey)`, and the same default applies to `.waitInCurrent` and `.dropIfBusy`. The manager resolves `.sameKey` on each submission, so you can reuse one mode across keys. For a standalone call such as `manager.cancel(query: .key("photo-1"))`, supply the key explicitly.
+`.concurrent` takes no query. The shorthand `.dropCurrent` means `.dropCurrent(query: .sameKey)`, and the same default applies to `.waitInCurrent` and `.dropIfBusy`. The manager resolves `.sameKey` on each submission, so you can reuse one mode across keys. For a standalone call such as `manager.cancel(query: .key("uploads"))`, supply the key explicitly.
 
-An explicit query replaces the default `.sameKey` condition. For example, `.dropCurrent(query: .label("search"))` cancels searches across keys. A save with the same key and a different label can continue alongside the new search.
+An explicit query replaces the default `.sameKey` condition. In the example above, the export waits for existing uploads and can run alongside earlier exports.
 
-Swift infers the concrete query type. For explicit annotations, use `DropCurrent<SameKeyQuery>` for `DropCurrent()`, `DropCurrent<TaskKeyQuery>` for a fixed key, or `DropCurrent<TaskLabelQuery>` for a label. Use `any TaskMode` to store different kinds of modes together.
+Swift infers the concrete query type. For explicit annotations, use `DropCurrent<SameKeyQuery>` for `DropCurrent()` or `DropCurrent<TaskKeyQuery>` for a fixed key. Use `any TaskMode` to store different kinds of modes together.
 
 ```swift
-let count = manager.count(query: .label("upload"))
-let busy = manager.exists(query: .key("photo-1"))
-manager.cancel(query: .label("upload"))
+let count = manager.count(query: .key("uploads"))
+let busy = manager.exists(query: .key("export"))
+manager.cancel(query: .key("uploads"))
 ```
 
-Queries include running and waiting registrations. When the manager cancels an operation, it leaves the query results immediately. `waitForAll()` also waits for any cancelled operations still finishing. Use `.all` to select every registration. A label matches exactly, including the default empty string.
+Queries include running and waiting registrations. When the manager cancels an operation, it leaves the query results immediately. `waitForAll()` also waits for any cancelled operations still finishing. Use `.all` to select every registration.
 
 For a custom predicate, conform to `TaskQuery`. The manager evaluates `matches` under its lock. Keep it fast, avoid side effects and do not call back into the manager.
 
 ```swift
-struct PhotoUploads: TaskQuery {
+struct MatchingKeys: TaskQuery {
+    let keys: Set<TaskKey>
+
     func matches(_ task: TaskMetadata) -> Bool {
-        task.label.hasPrefix("photo-upload-")
+        keys.contains(task.key)
     }
 }
 
-manager.cancel(query: PhotoUploads())
+manager.cancel(query: MatchingKeys(keys: ["uploads", "export"]))
 ```
 
 ### Custom Modes
@@ -355,8 +357,8 @@ The main class that manages task execution with thread-safe operations.
 
 #### Methods
 
-- `task(label:key:mode:priority:operation:)` - Submit a task for execution
-- `taskDetached(label:key:mode:priority:operation:)` - Submit a detached task
+- `task(key:mode:priority:_:)` - Submit a task for execution
+- `taskDetached(key:mode:priority:_:)` - Submit a detached task
 - `isRunning(for:)` - Check for running or waiting work on a key
 - `exists(query:)` / `count(query:)` - Inspect matching registrations
 - `cancel(query:)` - Cancel matching registrations

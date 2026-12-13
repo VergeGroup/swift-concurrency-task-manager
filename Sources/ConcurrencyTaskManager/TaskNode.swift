@@ -21,11 +21,10 @@ final class TaskNode: Sendable {
   init(
     id: UUID = UUID(),
     key: TaskKey = .distinct(),
-    label: String = "",
     onInvalidation: @escaping @Sendable () -> Void = {},
     @_inheritActorContext taskFactory: @escaping @Sendable @isolated(any) (TaskNode) async -> Void
   ) {
-    self.metadata = TaskMetadata(key: key, label: label)
+    self.metadata = TaskMetadata(key: key)
     self.id = id
     self.onInvalidation = onInvalidation
     self.state = OSAllocatedUnfairLock(initialState: State(factory: taskFactory))

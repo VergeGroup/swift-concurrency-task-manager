@@ -245,7 +245,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let replacementTaskStarted = NonCooperativeGate()
     let didStartQueuedTask = UnfairLockAtomic(false)
 
-    let oldTask = manager.task(label: "old", key: key, mode: .dropCurrent) {
+    let oldTask = manager.task(key: key, mode: .dropCurrent) {
       await oldTaskStarted.open()
       await oldTaskGate.wait()
       await oldOperationFinished.open()
@@ -253,14 +253,14 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
 
     await oldTaskStarted.wait()
 
-    let replacementTask = manager.task(label: "replacement", key: key, mode: .dropCurrent) {
+    let replacementTask = manager.task(key: key, mode: .dropCurrent) {
       await replacementTaskStarted.open()
       await replacementTaskGate.wait()
     }
 
     await replacementTaskStarted.wait()
 
-    let queuedTask = manager.task(label: "queued", key: key, mode: .waitInCurrent) {
+    let queuedTask = manager.task(key: key, mode: .waitInCurrent) {
       didStartQueuedTask.value = true
     }
 
@@ -378,7 +378,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let replacementTaskGate = NonCooperativeGate()
 
     let oldTaskStarted = NonCooperativeGate()
-    let oldTask = manager.task(label: "old", key: key, mode: .dropCurrent) {
+    let oldTask = manager.task(key: key, mode: .dropCurrent) {
       await oldTaskStarted.open()
       await oldTaskGate.wait()
     }
@@ -386,7 +386,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     await oldTaskStarted.wait()
 
     let didStartQueuedTask = UnfairLockAtomic(false)
-    let queuedTask = manager.task(label: "queued", key: key, mode: .waitInCurrent) {
+    let queuedTask = manager.task(key: key, mode: .waitInCurrent) {
       didStartQueuedTask.value = true
     }
 
@@ -400,7 +400,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
       }
     }
 
-    let replacementTask = manager.task(label: "replacement", key: key, mode: .dropCurrent) {
+    let replacementTask = manager.task(key: key, mode: .dropCurrent) {
       await replacementTaskGate.wait()
     }
 

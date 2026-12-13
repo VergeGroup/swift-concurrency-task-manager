@@ -39,7 +39,7 @@ struct TaskNodeWaitTests {
 
   @Test func waitCompletesAfterOperationReturns() async {
     let operationFinished = UnfairLockAtomic(false)
-    let node = TaskNode(label: "test-wait") { node in
+    let node = TaskNode { node in
       do {
         try await node.performOperation({
           operationFinished.value = true
@@ -55,7 +55,7 @@ struct TaskNodeWaitTests {
   }
 
   @Test func waitCompletesAfterInvalidationBeforeActivation() async {
-    let node = TaskNode(label: "invalidated-task") { _ in
+    let node = TaskNode { _ in
       Issue.record("An invalidated queued node must not run")
     }
 

@@ -141,9 +141,9 @@ extension TaskMode where Self == DropCurrent<SameKeyQuery> {
 extension TaskMode {
   /// Cancels every operation matching `query` at submission time, then accepts the new one.
   ///
-  /// For example, `.dropCurrent(query: .label("search"))` replaces searches across keys.
-  /// The new search can run alongside unmatched work sharing its key and
-  /// cancelled searches that are still cleaning up.
+  /// For example, a manual refresh can use `.dropCurrent(query: .key("prefetch"))`
+  /// to cancel pending prefetches. The refresh can start while cancelled work
+  /// cleans up and can run alongside unmatched work sharing its own key.
   public static func dropCurrent<Query: TaskSubmissionQuery>(query: Query) -> DropCurrent<Query>
   where Self == DropCurrent<Query> {
     .init(query: query)
@@ -162,7 +162,7 @@ extension TaskMode where Self == WaitInCurrent<SameKeyQuery> {
 extension TaskMode {
   /// Waits for the operations matching `query` at submission time.
   ///
-  /// For example, `.waitInCurrent(query: .label("upload"))` lets an export wait for
+  /// For example, `.waitInCurrent(query: .key("uploads"))` lets an export wait for
   /// existing uploads. Unmatched work sharing the export's key and later uploads
   /// do not add dependencies.
   /// The export can run even if an upload fails. A cancelled running upload must
@@ -185,8 +185,8 @@ extension TaskMode where Self == DropIfBusy<SameKeyQuery> {
 extension TaskMode {
   /// Skips the new operation if any running or waiting operation matches `query` at submission time.
   ///
-  /// For example, `.dropIfBusy(query: .label("sync"))` skips a request when a sync
-  /// is pending on any key. Existing work continues, and awaiting the skipped
+  /// For example, `.dropIfBusy(query: .key("sync"))` skips a refresh while work
+  /// is pending under the "sync" key. Existing work continues, and awaiting the skipped
   /// task's `value` throws `CancellationError`. If nothing matches, the new operation
   /// can run alongside existing work sharing its key.
   public static func dropIfBusy<Query: TaskSubmissionQuery>(query: Query) -> DropIfBusy<Query>

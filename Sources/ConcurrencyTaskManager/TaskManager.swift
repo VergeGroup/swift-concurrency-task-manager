@@ -147,7 +147,6 @@ public final class TaskManager: Sendable {
   /// Checks cancellation before invoking the operation. Once started, the operation
   /// must cooperate with cancellation across its own suspension points.
   /// - Parameters:
-  ///   - label: Label for queries and debugging
   ///   - key: Shared key for querying related tasks. The mode determines execution order.
   ///   - mode: How to handle existing work and the new submission.
   ///   - priority: Priority of the worker that waits and invokes the operation.
@@ -155,7 +154,6 @@ public final class TaskManager: Sendable {
   /// - Returns: A handle that cancels only this registration when cancelled.
   @discardableResult
   public func task<Return>(
-    label: String = "",
     key: TaskKey,
     mode: some TaskMode,
     priority: TaskPriority = .userInitiated,
@@ -179,7 +177,6 @@ public final class TaskManager: Sendable {
     let newNode = TaskNode(
       id: id,
       key: key,
-      label: label,
       onInvalidation: {
         referenceTask.cancel()
         extendedContinuation.resume(throwing: CancellationError())
@@ -227,13 +224,12 @@ public final class TaskManager: Sendable {
   }
 
   public func taskDetached<Return>(
-    label: String = "",
     key: TaskKey,
     mode: some TaskMode,
     priority: TaskPriority = .userInitiated,
     _ action: @Sendable @escaping () async throws -> Return
   ) -> Task<Return, Error> {
-    task(label: label, key: key, mode: mode, priority: priority, action)
+    task(key: key, mode: mode, priority: priority, action)
   }
 
   private func cancel(key: TaskKey, id: UUID) {
