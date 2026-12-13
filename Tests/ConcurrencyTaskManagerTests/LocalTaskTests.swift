@@ -18,8 +18,9 @@ import Testing
 
     let manager = try #require(currentManager)
     defer { manager.cancelAll() }
-    manager.setIsRunning(false)
-    let task = manager.task(key: "queued", mode: .waitInCurrent) {}
+    let task = manager.task(key: "queued", mode: .waitInCurrent) { @MainActor in
+      Issue.record("The view test should cancel this operation before entry")
+    }
 
     currentManager = nil
     host.rootView = LocalTaskProbe(revision: 1) {

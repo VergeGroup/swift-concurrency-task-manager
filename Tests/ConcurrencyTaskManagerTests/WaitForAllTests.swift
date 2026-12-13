@@ -8,13 +8,12 @@ import Testing
     case failed
   }
 
-  @Test func emptyManagerAndInvalidatedPausedWork() async {
+  @Test @MainActor func emptyManagerAndInvalidatedWorkBeforeEntry() async {
     let manager = TaskManager()
     await manager.waitForAll()
 
-    manager.setIsRunning(false)
-    let task = manager.task(key: "paused", mode: .waitInCurrent) {
-      Issue.record("An invalidated paused operation must not run")
+    let task = manager.task(key: "pending", mode: .waitInCurrent) { @MainActor in
+      Issue.record("An invalidated operation must not run")
     }
 
     manager.cancelAll()

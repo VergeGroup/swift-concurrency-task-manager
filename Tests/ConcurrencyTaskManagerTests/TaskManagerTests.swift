@@ -79,36 +79,6 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     #expect(events.value == ["1", "2"])
   }
 
-  @Test func isRunning() async {
-
-    let manager = TaskManager()
-
-    let callCount = UnfairLockAtomic<Int>(0)
-    let _isRunning = UnfairLockAtomic<Bool>(false)
-    manager.setIsRunning(false)
-
-    _ = manager.task(key: .init("request"), mode: .waitInCurrent) {
-      print("done 1")
-      callCount.modify { $0 += 1 }
-      #expect(_isRunning.value == true)
-    }
-
-    _ = manager.task(key: .init("request"), mode: .waitInCurrent) {
-      print("done 2")
-      callCount.modify { $0 += 1 }
-      #expect(_isRunning.value == true)
-    }
-
-    try? await Task.sleep(nanoseconds: 1_000_000_000)
-
-    _isRunning.modify { $0 = true }
-    manager.setIsRunning(true)
-
-    try? await Task.sleep(nanoseconds: 1_000_000_000)
-
-    #expect(callCount.value == 2)
-  }
-
   @Test func cancelSpecificKey() async {
     let manager = TaskManager()
 
@@ -235,13 +205,14 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     #expect(try await next.value == "next")
   }
 
-  @Test func dropIfBusyDiscardsWorkForAnOccupiedKeyWhilePaused() async throws {
+  @Test func dropIfBusyDiscardsWorkWhileWaitingForADependency() async throws {
     let manager = TaskManager()
     let key = TaskKey("refresh")
     let events = UnfairLockAtomic<[String]>([])
-    manager.setIsRunning(false)
+    let release = NonCooperativeGate()
+    manager.task(key: "dependency", mode: .waitInCurrent) { await release.wait() }
 
-    let first = manager.task(key: key, mode: .dropIfBusy) {
+    let first = manager.task(key: key, mode: .waitInCurrent(query: .key("dependency"))) {
       events.modify { $0.append("first") }
     }
     let discarded = manager.task(key: key, mode: .dropIfBusy) {
@@ -257,7 +228,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     }
     #expect(await waitUntil { discardedCompleted.value })
 
-    manager.setIsRunning(true)
+    await release.open()
 
     try await first.value
     #expect(events.value == ["first"])

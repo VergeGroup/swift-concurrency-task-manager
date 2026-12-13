@@ -71,7 +71,7 @@ TaskManager provides three built-in modes.
 
 - **`.dropCurrent`** - Cancels running and queued work for the key before accepting the new task
 - **`.waitInCurrent`** - Queues the new task to run after existing tasks complete
-- **`.dropIfBusy`** - Discards the new task if the same key already has running or queued work, including while the manager is paused. The submitted operation is never invoked, and awaiting the returned task's `value` throws `CancellationError`.
+- **`.dropIfBusy`** - Discards the new task if the same key already has running or queued work. The submitted operation is never invoked, and awaiting the returned task's `value` throws `CancellationError`.
 
 ### Task Queries
 
@@ -101,7 +101,7 @@ let busy = manager.exists(query: .key("photo-1"))
 manager.cancel(query: .label("upload"))
 ```
 
-Queries include running, waiting and paused registrations. When the manager cancels an operation, it leaves the query results immediately. `waitForAll()` also waits for any cancelled operations still finishing. Use `.all` to select every registration. A label matches exactly, including the default empty string.
+Queries include running and waiting registrations. When the manager cancels an operation, it leaves the query results immediately. `waitForAll()` also waits for any cancelled operations still finishing. Use `.all` to select every registration. A label matches exactly, including the default empty string.
 
 For a custom predicate, conform to `TaskQuery`. The manager evaluates `matches` under its lock. Keep it fast, avoid side effects and do not call back into the manager.
 
@@ -271,28 +271,6 @@ taskManager.task(key: TaskKey("fetch-settings"), mode: .dropCurrent) {
 }
 ```
 
-### Task State Management
-
-Control task execution flow:
-
-```swift
-let manager = TaskManager()
-
-// Pause all task execution
-manager.setIsRunning(false)
-
-// Tasks will queue but not execute
-manager.task(key: TaskKey("operation"), mode: .waitInCurrent) {
-    // This won't run until isRunning is true
-}
-
-// Resume execution
-manager.setIsRunning(true)
-
-// Check if a specific task is running
-let isRunning = manager.isRunning(for: TaskKey("operation"))
-```
-
 ### Error Handling
 
 TaskManager preserves Swift's native error handling:
@@ -375,8 +353,7 @@ The main class that manages task execution with thread-safe operations.
 
 - `task(label:key:mode:priority:operation:)` - Submit a task for execution
 - `taskDetached(label:key:mode:priority:operation:)` - Submit a detached task
-- `setIsRunning(_:)` - Control task execution state
-- `isRunning(for:)` - Check for running, waiting or paused work on a key
+- `isRunning(for:)` - Check for running or waiting work on a key
 - `exists(query:)` / `count(query:)` - Inspect matching registrations
 - `cancel(query:)` - Cancel matching registrations
 - `waitForAll()` - Wait for a snapshot of unfinished operations

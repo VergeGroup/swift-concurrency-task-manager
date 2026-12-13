@@ -39,19 +39,12 @@ final class TaskNode: Sendable {
 
   var isInvalidated: Bool { state.withLock { $0.invalidated } }
 
-  func activate(
-    priority: TaskPriority? = nil,
-    pause: @escaping @Sendable () -> TaskCompletion? = { nil }
-  ) {
+  func activate(priority: TaskPriority? = nil) {
     state.withLock { state in
       guard state.worker == nil, !state.invalidated, state.factory != nil else { return }
       state.worker = Task(priority: priority) { [dependencies = state.dependencies] in
         do {
           try await TaskCompletion.waitForDependencies(dependencies)
-          // A pause may have started while waiting for a predecessor.
-          while let gate = pause() {
-            try await TaskCompletion.waitForDependencies([gate])
-          }
         } catch {
           // Invalidation already completed the caller and signalled our successors.
           return

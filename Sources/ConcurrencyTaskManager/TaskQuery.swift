@@ -4,7 +4,7 @@ public struct TaskMetadata: Sendable {
   public let label: String
 }
 
-/// Matches registered work, including paused and waiting operations.
+/// Matches registered work, including operations waiting for dependencies.
 /// Called synchronously under the manager lock. Keep predicates pure and do not reenter the manager.
 public protocol TaskQuery: Sendable {
   func matches(_ task: TaskMetadata) -> Bool

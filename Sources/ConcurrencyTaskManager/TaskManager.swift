@@ -99,66 +99,29 @@ public final class TaskManager: Sendable {
     }
   }
 
-  private struct State: Sendable {
-    var store = TaskStore()
-    var pause: TaskCompletion?
-  }
-
-  private let state: OSAllocatedUnfairLock<State>
-
-  private var pause: TaskCompletion? { state.withLock { $0.pause } }
-
-  /// Pausing prevents new operations from starting. Running operations continue.
-  public var isRunning: Bool {
-    get { pause == nil }
-    set {
-      let resumed = state.withLock { state -> TaskCompletion? in
-        if newValue {
-          defer { state.pause = nil }
-          return state.pause
-        }
-        if state.pause == nil { state.pause = TaskCompletion() }
-        return nil
-      }
-      resumed?.finish()
-    }
-  }
-
-  /**
-   Set the task manager is running or not.
-   If false, new task will not run until the isRunning is true.
-   */
-  public func setIsRunning(_ isRunning: Bool) {
-    self.isRunning = isRunning
-  }
+  private let store = OSAllocatedUnfairLock(initialState: TaskStore())
 
   // MARK: Lifecycle
 
   public init(configuration: Configuration = .init()) {
     self.configuration = configuration
-    self.state = OSAllocatedUnfairLock(initialState: State())
-  }
-
-  deinit {
-    // No one can open a paused manager's gate once it has been released.
-    if !isRunning { cancelAll() }
   }
 
   // MARK: Public
 
   public let configuration: Configuration
 
-  /// Includes running, waiting, and paused work.
+  /// Includes running and waiting work.
   public func isRunning(for key: TaskKey) -> Bool {
     exists(query: .key(key))
   }
 
   public func exists(query: some TaskQuery) -> Bool {
-    state.withLock { $0.store.exists(query) }
+    store.withLock { $0.exists(query) }
   }
 
   public func count(query: some TaskQuery) -> Int {
-    state.withLock { $0.store.count(query) }
+    store.withLock { $0.count(query) }
   }
 
   /// Waits for the unfinished operations registered when this call takes its snapshot.
@@ -171,9 +134,9 @@ public final class TaskManager: Sendable {
   /// Use the individual task handles to retrieve results and errors.
   ///
   /// Call from outside this manager's operations to avoid waiting for the calling
-  /// operation itself. The caller controls admission and resumption of paused work.
+  /// operation itself.
   public func waitForAll() async {
-    let signals = state.withLock { $0.store.unfinished }
+    let signals = store.withLock { $0.unfinished }
     for signal in signals {
       await signal.wait()
     }
@@ -233,7 +196,7 @@ public final class TaskManager: Sendable {
         }
 
         // Remove only this registration, even if its key has already been reused.
-        self?.state.withLock { $0.store.finish(node) }
+        self?.store.withLock { $0.finish(node) }
 
         if Task.isCancelled || node.isInvalidated || referenceTask.isCancelled {
           extendedContinuation.resume(throwing: CancellationError())
@@ -246,12 +209,12 @@ public final class TaskManager: Sendable {
       }
     }
 
-    let actions = state.withLock { state in
-      let submission = TaskSubmissionContext.resolve(key: key, mode: mode, store: state.store)
-      var actions = state.store.cancel(submission.cancellations.values)
+    let actions = store.withLock { store in
+      let submission = TaskSubmissionContext.resolve(key: key, mode: mode, store: store)
+      var actions = store.cancel(submission.cancellations.values)
       if submission.shouldEnqueue {
         newNode.setDependencies(Array(submission.dependencies.values))
-        state.store.insert(newNode)
+        store.insert(newNode)
       } else if let discard = newNode.prepareInvalidation() {
         actions.append(discard)
       }
@@ -260,7 +223,7 @@ public final class TaskManager: Sendable {
     // Cancellation handlers may reenter the manager. Notify them before starting
     // the replacement, which may itself have been cancelled in the meantime.
     for action in actions { action.notify() }
-    newNode.activate(priority: priority) { [weak self] in self?.pause }
+    newNode.activate(priority: priority)
     return referenceTask
   }
 
@@ -275,20 +238,20 @@ public final class TaskManager: Sendable {
   }
 
   private func cancel(key: TaskKey, id: UUID) {
-    let action = state.withLock { $0.store.cancel(key: key, id: id) }
+    let action = store.withLock { $0.cancel(key: key, id: id) }
     action?.notify()
   }
 
   /// Cancels the operations that match at the time of this call.
   public func cancel(query: some TaskQuery) {
-    let actions = state.withLock { state in
-      let matches = state.store.matching(query)
-      return state.store.cancel(matches)
+    let actions = store.withLock { store in
+      let matches = store.matching(query)
+      return store.cancel(matches)
     }
     for action in actions { action.notify() }
   }
 
-  /// Cancels all registered operations sharing this key, including waiting and paused work.
+  /// Cancels all registered operations sharing this key, including waiting work.
   public func cancel(key: TaskKey) {
     cancel(query: .key(key))
   }
