@@ -126,6 +126,57 @@ import Testing
     await manager.waitForAll()
   }
 
+  @available(macOS 15, iOS 18, tvOS 18, watchOS 11, *)
+  @Test func cancellingRunningHandlePreservesSameKeyPeerAndWaitsForCleanup() async throws {
+    let manager = TaskManager()
+    let started = NonCooperativeGate()
+    let releaseCleanup = NonCooperativeGate()
+    let releasePeer = NonCooperativeGate()
+    let cancelled = UnfairLockAtomic(false)
+    let waiterFinished = UnfairLockAtomic(false)
+
+    let login = manager.task(key: "login", mode: .discardIfBusy) {
+      await withTaskCancellationHandler {
+        await started.open()
+        await releaseCleanup.wait()
+      } onCancel: {
+        cancelled.value = true
+      }
+      #expect(Task.isCancelled)
+      #expect(throws: CancellationError.self) {
+        try Task.checkCancellation()
+      }
+      // A late success from the operation must not become the handle's result.
+      return 42
+    }
+    await started.wait()
+    let peer = manager.task(key: "login", mode: .concurrent) {
+      await releasePeer.wait()
+      try Task.checkCancellation()
+      return 7
+    }
+
+    login.cancel()
+    #expect(await waitUntil { cancelled.value })
+    #expect(manager.count(query: .key("login")) == 1)
+    await releasePeer.open()
+    let peerResult = await peer.result
+
+    // Only the cancelled operation remains unfinished when the waiter takes its snapshot.
+    let executor = WaiterExecutor()
+    let waiter = Task(executorPreference: executor) {
+      await manager.waitForAll()
+      waiterFinished.value = true
+    }
+    await executor.flushSubmittedJobs()
+    #expect(!waiterFinished.value)
+
+    await releaseCleanup.open()
+    await waiter.value
+    await expectCancellation(from: login)
+    #expect(try peerResult.get() == 7)
+  }
+
   enum Invalidation: CaseIterable {
     case key
     case all
