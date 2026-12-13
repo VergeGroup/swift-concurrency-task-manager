@@ -5,20 +5,22 @@ import Foundation
 struct TaskStore: Sendable {
   private struct Registrations: Sendable {
     var nodes: [UUID: TaskNode] = [:]
-    // A single wait is sufficient only when this node depends on all other
-    // registrations for the key, directly or through a previous barrier.
-    var barrier: UUID?
+
+    // Waiting on this node covers the entire key. Parallel work can clear it.
+    var barrier: TaskNode?
 
     mutating func insert(_ node: TaskNode, dependencies: [UUID: TaskCompletion]) {
-      let followsBarrier = barrier.map { dependencies[$0] != nil } ?? false
-      let coversAll = followsBarrier || (dependencies.count >= nodes.count
-        && nodes.keys.allSatisfy { dependencies[$0] != nil })
-      barrier = coversAll ? node.id : nil
+      let coversKey = if let barrier {
+        dependencies[barrier.id] != nil
+      } else {
+        dependencies.count >= nodes.count && nodes.keys.allSatisfy { dependencies[$0] != nil }
+      }
+      barrier = coversKey ? node : nil
       nodes[node.id] = node
     }
 
     mutating func remove(_ id: UUID) -> TaskNode? {
-      if barrier == id { barrier = nil }
+      if barrier?.id == id { barrier = nil }
       return nodes.removeValue(forKey: id)
     }
   }
@@ -39,53 +41,44 @@ struct TaskStore: Sendable {
     if let query = query as? TaskKeyQuery, cancelled.isEmpty {
       return registrations[query.key]?.nodes.count ?? 0
     }
-    return scan(query, excluding: cancelled)
+    return lazyMatches(query, excluding: cancelled).count
   }
 
   func exists(_ query: some TaskQuery, excluding cancelled: [UUID: TaskNode] = [:]) -> Bool {
     if let query = query as? TaskKeyQuery, cancelled.isEmpty {
       return registrations[query.key] != nil
     }
-    return scan(query, excluding: cancelled, firstOnly: true) > 0
+    return !lazyMatches(query, excluding: cancelled).isEmpty
+  }
+
+  /// Keep the scan lazy so existence checks stop at the first match and counts
+  /// need no array. Only cancellation and dependency selection take snapshots.
+  private func lazyMatches(
+    _ query: some TaskQuery, excluding cancelled: [UUID: TaskNode]
+  ) -> some Collection<TaskNode> {
+    var groups = registrations.values[...]
+    if let query = query as? TaskKeyQuery {
+      if let index = registrations.index(forKey: query.key) {
+        groups = groups[index...index]
+      } else {
+        groups = groups.prefix(0)
+      }
+    }
+    return groups.lazy.flatMap { $0.nodes.values }.filter {
+      cancelled[$0.id] == nil && query.matches($0.metadata)
+    }
   }
 
   func matching(_ query: some TaskQuery, excluding cancelled: [UUID: TaskNode] = [:]) -> [TaskNode] {
-    var result: [TaskNode] = []
-    scan(query, excluding: cancelled) { result.append($0) }
-    return result
-  }
-
-  /// Count and existence checks don't need to allocate a collection of matches.
-  @discardableResult
-  private func scan(
-    _ query: some TaskQuery, excluding cancelled: [UUID: TaskNode],
-    firstOnly: Bool = false, onMatch: (TaskNode) -> Void = { _ in }
-  ) -> Int {
-    var count = 0
-    func visit(_ entry: Registrations) {
-      for node in entry.nodes.values where cancelled[node.id] == nil && query.matches(node.metadata) {
-        onMatch(node)
-        count += 1
-        if firstOnly { break }
-      }
-    }
-    if let query = query as? TaskKeyQuery {
-      if let entry = registrations[query.key] { visit(entry) }
-    } else {
-      for entry in registrations.values {
-        visit(entry)
-        if firstOnly && count > 0 { break }
-      }
-    }
-    return count
+    Array(lazyMatches(query, excluding: cancelled))
   }
 
   func dependencies(
     for query: some TaskQuery, excluding cancelled: [UUID: TaskNode]
   ) -> [TaskNode] {
-    if let query = query as? TaskKeyQuery, let entry = registrations[query.key],
-       let barrier = entry.barrier, cancelled[barrier] == nil, let node = entry.nodes[barrier] {
-      return [node]
+    if let query = query as? TaskKeyQuery, let barrier = registrations[query.key]?.barrier,
+       cancelled[barrier.id] == nil {
+      return [barrier]
     }
     return matching(query, excluding: cancelled)
   }
