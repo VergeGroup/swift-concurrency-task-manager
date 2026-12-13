@@ -115,16 +115,51 @@ public struct DropIfBusy: TaskMode {
 }
 
 extension TaskMode where Self == DropCurrent {
+  /// Cancels all running and waiting operations with the same key and accepts the new one.
+  ///
+  /// Use this for search suggestions when only the latest request matters.
+  /// Cancellation is cooperative, so the new operation can start while an earlier
+  /// request is still cleaning up.
   public static var dropCurrent: Self { .init() }
+
+  /// Cancels every operation matching `query` at submission time, then accepts the new one.
+  ///
+  /// For example, `.dropCurrent(query: .label("search"))` replaces searches across keys.
+  /// Unmatched operations keep running or waiting. The new operation waits behind
+  /// any of them that share its key. Cancelled work may still be cleaning up when it starts.
   public static func dropCurrent(query: some TaskQuery) -> Self { .init(query: query) }
 }
 
 extension TaskMode where Self == WaitInCurrent {
+  /// Runs the new operation after earlier operations registered under the same key finish.
+  ///
+  /// Use this to save edits in submission order. An earlier failure does not
+  /// prevent the next save from running. Cancelling a waiting save preserves
+  /// the order of the remaining saves.
   public static var waitInCurrent: Self { .init() }
+
+  /// Waits for both the operations matching `query` and earlier work under the new operation's key.
+  ///
+  /// For example, `.waitInCurrent(query: .label("upload"))` lets an export wait for
+  /// uploads registered at submission time. Later uploads do not extend the wait.
+  /// The export can run even if an upload fails. A cancelled running upload must
+  /// finish its cleanup before the export can start.
   public static func waitInCurrent(query: some TaskQuery) -> Self { .init(query: query) }
 }
 
 extension TaskMode where Self == DropIfBusy {
+  /// Skips the new operation if any operation with the same key is running or waiting.
+  ///
+  /// Use this to ignore repeated refresh requests while a refresh is pending.
+  /// Existing work continues. The manager returns a cancelled task for each
+  /// skipped request. Awaiting its `value` throws `CancellationError`.
   public static var dropIfBusy: Self { .init() }
+
+  /// Skips the new operation if any running or waiting operation matches `query` at submission time.
+  ///
+  /// For example, `.dropIfBusy(query: .label("sync"))` skips a request when a sync
+  /// is pending on any key. Existing work continues, and awaiting the skipped
+  /// task's `value` throws `CancellationError`. If nothing matches, the new operation
+  /// is accepted and waits behind any earlier work sharing its key.
   public static func dropIfBusy(query: some TaskQuery) -> Self { .init(query: query) }
 }
