@@ -95,6 +95,8 @@ manager.task(key: "export", mode: .waitInCurrent(query: .label("upload"))) {
 
 Each accepted operation also waits for earlier work still registered under its own key. Passing a query does not change its key. Omitting the query selects the same key by default.
 
+The built-in modes preserve the concrete query type. Swift infers it for calls such as `DropCurrent()` and `.dropCurrent(query: .label("search"))`. If you write the mode type explicitly, use `DropCurrent<TaskKeyQuery>` for the default or `DropCurrent<TaskLabelQuery>` for a label. Use `any TaskMode` to store different kinds of modes together.
+
 ```swift
 let count = manager.count(query: .label("upload"))
 let busy = manager.exists(query: .key("photo-1"))

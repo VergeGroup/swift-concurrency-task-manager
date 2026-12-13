@@ -18,6 +18,39 @@ extension TaskMode where Self == Limit {
 }
 
 @Suite struct TaskModeTests {
+  @Test func concreteQueryTypesArePreserved() {
+    // Infer the mode before checking its type so the expected type cannot
+    // influence overload resolution.
+    func infer<Mode: TaskMode>(_ mode: Mode) -> Mode { mode }
+    let drop = infer(.dropCurrent(query: .label("search")))
+    let wait = infer(.waitInCurrent(query: .key("save")))
+    let reject = infer(.dropIfBusy(query: .all))
+    let _: DropCurrent<TaskLabelQuery> = drop
+    let _: WaitInCurrent<TaskKeyQuery> = wait
+    let _: DropIfBusy<AllTasksQuery> = reject
+
+    let modes: [any TaskMode] = [DropCurrent(), WaitInCurrent(), DropIfBusy()]
+    #expect(modes[0] is DropCurrent<TaskKeyQuery>)
+    #expect(modes[1] is WaitInCurrent<TaskKeyQuery>)
+    #expect(modes[2] is DropIfBusy<TaskKeyQuery>)
+  }
+
+  @Test @MainActor func modesAcceptRuntimeSelectedQueries() async throws {
+    let manager = TaskManager()
+    let query: any TaskQuery = .label("upload")
+    let first = manager.task(label: "upload", key: "a", mode: .waitInCurrent) {
+      Issue.record("Replaced operation ran")
+    }
+    let rejected = manager.task(key: "b", mode: .dropIfBusy(query: query)) {}
+    let waiting = manager.task(key: "c", mode: .waitInCurrent(query: query)) { 1 }
+    let replacement = manager.task(key: "d", mode: .dropCurrent(query: query)) { 2 }
+
+    await expectCancellation(from: first)
+    await expectCancellation(from: rejected)
+    #expect(try await waiting.value == 1)
+    #expect(try await replacement.value == 2)
+  }
+
   @Test func customLimitCountsRunningAndWaitingWorkPerKey() async throws {
     let manager = TaskManager()
     let release = NonCooperativeGate()

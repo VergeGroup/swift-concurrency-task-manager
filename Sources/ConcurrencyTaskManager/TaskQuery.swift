@@ -10,6 +10,14 @@ public protocol TaskQuery: Sendable {
   func matches(_ task: TaskMetadata) -> Bool
 }
 
+/// Adapts a query selected at runtime to APIs that require a concrete query type.
+public struct AnyTaskQuery: TaskQuery {
+  private let base: any TaskQuery
+
+  public init(_ query: any TaskQuery) { base = query }
+  public func matches(_ task: TaskMetadata) -> Bool { base.matches(task) }
+}
+
 public struct TaskKeyQuery: TaskQuery {
   let key: TaskKey
   public func matches(_ task: TaskMetadata) -> Bool { task.key == key }
