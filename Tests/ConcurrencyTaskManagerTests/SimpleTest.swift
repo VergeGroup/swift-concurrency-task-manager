@@ -8,7 +8,7 @@ import Testing
 
     let completed = UnfairLockAtomic<Bool>(false)
 
-    let task = manager.task(key: .init("test"), mode: .dropCurrent) {
+    let task = manager.task(key: .init("test"), mode: .cancelExisting) {
       completed.modify { $0 = true }
     }
 

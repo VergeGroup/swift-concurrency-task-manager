@@ -18,7 +18,7 @@ import Testing
 
     let manager = try #require(currentManager)
     defer { manager.cancelAll() }
-    let task = manager.task(key: "queued", mode: .waitInCurrent) { @MainActor in
+    let task = manager.task(key: "queued", mode: .waitForExisting) { @MainActor in
       Issue.record("The view test should cancel this operation before entry")
     }
 
@@ -50,11 +50,11 @@ import Testing
     defer { manager.cancelAll() }
     let didStartRunning = UnfairLockAtomic(false)
     let didStartQueued = UnfairLockAtomic(false)
-    let running = manager.task(key: "work", mode: .waitInCurrent) {
+    let running = manager.task(key: "work", mode: .waitForExisting) {
       didStartRunning.value = true
       try await Task.sleep(for: .seconds(60))
     }
-    let queued = manager.task(key: "work", mode: .waitInCurrent) {
+    let queued = manager.task(key: "work", mode: .waitForExisting) {
       didStartQueued.value = true
     }
 

@@ -33,14 +33,14 @@ private struct ReplaceUploads: TaskMode {
   @Test func explicitQueriesIgnoreUnmatchedWorkSharingTheKey() async throws {
     let manager = TaskManager()
     let release = NonCooperativeGate()
-    let first = manager.task(key: "document", mode: .waitInCurrent) {
+    let first = manager.task(key: "document", mode: .waitForExisting) {
       await release.wait()
     }
     let completed = UnfairLockAtomic(0)
     let modes: [any TaskMode] = [
-      .waitInCurrent(query: .key("upload")),
-      .dropIfBusy(query: .key("upload")),
-      .dropCurrent(query: .key("upload")),
+      .waitForExisting(query: .key("upload")),
+      .discardIfBusy(query: .key("upload")),
+      .cancelExisting(query: .key("upload")),
     ]
     for mode in modes {
       manager.task(key: "document", mode: mode) {
@@ -73,7 +73,7 @@ private struct ReplaceUploads: TaskMode {
       finished.modify { $0 += 1 }
     }
     let joined = UnfairLockAtomic(false)
-    let last = manager.task(key: "shared", mode: .waitInCurrent) {
+    let last = manager.task(key: "shared", mode: .waitForExisting) {
       joined.value = true
       return finished.value
     }
@@ -93,7 +93,7 @@ private struct ReplaceUploads: TaskMode {
     let manager = TaskManager()
     let release = NonCooperativeGate()
     let saves = (0..<3).map { _ in
-      manager.task(key: "document", mode: .waitInCurrent) { await release.wait() }
+      manager.task(key: "document", mode: .waitForExisting) { await release.wait() }
     }
     #expect(manager.count(query: .key("document")) == 3)
 
@@ -114,11 +114,11 @@ private struct ReplaceUploads: TaskMode {
     let manager = TaskManager()
     let keys: Set<TaskKey> = ["a", "b", "c"]
     let uploads = keys.map { key in
-      manager.task(key: key, mode: .waitInCurrent) { @MainActor in
+      manager.task(key: key, mode: .waitForExisting) { @MainActor in
         Issue.record("Replaced upload ran")
       }
     }
-    let save = manager.task(key: "save", mode: .waitInCurrent) { 1 }
+    let save = manager.task(key: "save", mode: .waitForExisting) { 1 }
     let replacement = manager.task(key: "b", mode: ReplaceUploads(keys: keys)) { 2 }
 
     #expect(manager.count(query: .all) == 2)
@@ -136,13 +136,13 @@ private struct ReplaceUploads: TaskMode {
   @Test @MainActor func queryModesSelectAcrossKeysBeforeOperationEntry() async throws {
     let manager = TaskManager()
     let uploads = MatchingKeys(keys: ["a", "b"])
-    let upload = manager.task(key: "a", mode: .waitInCurrent) { 1 }
-    let keep = manager.task(key: "keep", mode: .waitInCurrent) { 2 }
-    let rejected = manager.taskDetached(key: "b", mode: .dropIfBusy(query: uploads)) {
+    let upload = manager.task(key: "a", mode: .waitForExisting) { 1 }
+    let keep = manager.task(key: "keep", mode: .waitForExisting) { 2 }
+    let rejected = manager.taskDetached(key: "b", mode: .discardIfBusy(query: uploads)) {
       Issue.record("Should have rejected this submission")
     }
     #expect(rejected.isCancelled)
-    let replacement = manager.task(key: "b", mode: .dropCurrent(query: uploads)) { 3 }
+    let replacement = manager.task(key: "b", mode: .cancelExisting(query: uploads)) { 3 }
     #expect(upload.isCancelled)
     #expect(!keep.isCancelled)
     #expect(manager.count(query: uploads) == 1)
@@ -160,21 +160,21 @@ private struct ReplaceUploads: TaskMode {
     let completed = UnfairLockAtomic(0)
     let observed = UnfairLockAtomic<Int?>(nil)
 
-    manager.task(key: "a", mode: .waitInCurrent) {
+    manager.task(key: "a", mode: .waitForExisting) {
       await firstGate.wait()
       completed.modify { $0 += 1 }
       throw CancellationError()
     }
-    manager.task(key: "b", mode: .waitInCurrent) {
+    manager.task(key: "b", mode: .waitForExisting) {
       await secondGate.wait()
       completed.modify { $0 += 1 }
     }
-    manager.task(key: "c", mode: .waitInCurrent) { await laterGate.wait() }
+    manager.task(key: "c", mode: .waitForExisting) { await laterGate.wait() }
     let uploads = MatchingKeys(keys: ["a", "b", "d"])
-    let export = manager.task(key: "export", mode: .waitInCurrent(query: uploads)) {
+    let export = manager.task(key: "export", mode: .waitForExisting(query: uploads)) {
       observed.value = completed.value
     }
-    manager.task(key: "d", mode: .waitInCurrent) { await laterGate.wait() }
+    manager.task(key: "d", mode: .waitForExisting) { await laterGate.wait() }
 
     await firstGate.open()
     #expect(await waitUntil { completed.value == 1 })
@@ -193,7 +193,7 @@ private struct ReplaceUploads: TaskMode {
     let headStarted = NonCooperativeGate()
     let headFinished = UnfairLockAtomic(false)
     let tailStarted = UnfairLockAtomic(false)
-    let head = manager.task(key: "a", mode: .waitInCurrent) {
+    let head = manager.task(key: "a", mode: .waitForExisting) {
       await headStarted.open()
       await gate.wait()
       headFinished.value = true
@@ -201,10 +201,10 @@ private struct ReplaceUploads: TaskMode {
     await headStarted.wait()
 
     let middleKey: TaskKey = sameKey ? "a" : "b"
-    let middle = manager.task(key: middleKey, mode: .waitInCurrent(query: .key("a"))) {
+    let middle = manager.task(key: middleKey, mode: .waitForExisting(query: .key("a"))) {
       Issue.record("Cancelled middle operation ran")
     }
-    let tail = manager.task(key: sameKey ? "a" : "c", mode: .waitInCurrent(query: .key(middleKey))) {
+    let tail = manager.task(key: sameKey ? "a" : "c", mode: .waitForExisting(query: .key(middleKey))) {
       #expect(headFinished.value)
       tailStarted.value = true
     }
@@ -225,8 +225,8 @@ private struct ReplaceUploads: TaskMode {
   @Test func cancellingWaitingHandleDoesNotCancelPredecessorOrBlockNextSubmission() async throws {
     let manager = TaskManager()
     let gate = NonCooperativeGate()
-    let first = manager.task(key: "a", mode: .waitInCurrent) { await gate.wait() }
-    let second = manager.task(key: "b", mode: .waitInCurrent(query: .key("a"))) {
+    let first = manager.task(key: "a", mode: .waitForExisting) { await gate.wait() }
+    let second = manager.task(key: "b", mode: .waitForExisting(query: .key("a"))) {
       Issue.record("Cancelled waiting operation ran")
     }
     second.cancel()
@@ -238,7 +238,7 @@ private struct ReplaceUploads: TaskMode {
     #expect(await waitUntil { done.value })
     #expect(!first.isCancelled)
     #expect(!manager.isRunning(for: "b"))
-    let next = manager.task(key: "b", mode: .dropIfBusy) { 42 }
+    let next = manager.task(key: "b", mode: .discardIfBusy) { 42 }
     await gate.open()
     await observer.value
     try await first.value
@@ -251,13 +251,13 @@ private struct ReplaceUploads: TaskMode {
     let release = NonCooperativeGate()
     let finished = UnfairLockAtomic(false)
     let secondStarted = UnfairLockAtomic(false)
-    let first = manager.task(key: "a", mode: .waitInCurrent) {
+    let first = manager.task(key: "a", mode: .waitForExisting) {
       await started.open()
       await release.wait()
       finished.value = true
     }
     await started.wait()
-    let second = manager.task(key: "b", mode: .waitInCurrent(query: .key("a"))) {
+    let second = manager.task(key: "b", mode: .waitForExisting(query: .key("a"))) {
       #expect(finished.value)
       secondStarted.value = true
     }
@@ -273,7 +273,7 @@ private struct ReplaceUploads: TaskMode {
   @Test func cancellationHandlersCanQueryManager() async {
     let manager = TaskManager()
     let started = NonCooperativeGate()
-    let task = manager.task(key: "reentrant", mode: .waitInCurrent) {
+    let task = manager.task(key: "reentrant", mode: .waitForExisting) {
       try await withTaskCancellationHandler {
         await started.open()
         try await Task.sleep(for: .seconds(10))
@@ -290,19 +290,19 @@ private struct ReplaceUploads: TaskMode {
     let manager = TaskManager()
     let started = NonCooperativeGate()
     let handlerReturned = UnfairLockAtomic(false)
-    let initial = manager.task(key: "a", mode: .waitInCurrent) {
+    let initial = manager.task(key: "a", mode: .waitForExisting) {
       try await withTaskCancellationHandler {
         await started.open()
         try await Task.sleep(for: .seconds(10))
       } onCancel: {
         // The replacement has been registered but must not enter before this notification.
         #expect(manager.count(query: .key("a")) == 1)
-        manager.task(key: "a", mode: .waitInCurrent) { #expect(handlerReturned.value) }
+        manager.task(key: "a", mode: .waitForExisting) { #expect(handlerReturned.value) }
         handlerReturned.value = true
       }
     }
     await started.wait()
-    let replacement = manager.task(key: "a", mode: .dropCurrent) { handlerReturned.value }
+    let replacement = manager.task(key: "a", mode: .cancelExisting) { handlerReturned.value }
     await expectCancellation(from: initial)
     #expect(try await replacement.value)
     await manager.waitForAll()
@@ -312,16 +312,16 @@ private struct ReplaceUploads: TaskMode {
     let manager = TaskManager()
     let release = NonCooperativeGate()
     let events = UnfairLockAtomic<[Int]>([])
-    let first = manager.task(key: "same", mode: .waitInCurrent) {
+    let first = manager.task(key: "same", mode: .waitForExisting) {
       await release.wait()
       events.modify { $0.append(1) }
     }
-    let removed = manager.task(key: "same", mode: .waitInCurrent) {
+    let removed = manager.task(key: "same", mode: .waitForExisting) {
       Issue.record("Unexpected invocation")
     }
     removed.cancel()
     await expectCancellation(from: removed)
-    let last = manager.task(key: "same", mode: .waitInCurrent) {
+    let last = manager.task(key: "same", mode: .waitForExisting) {
       events.modify { $0.append(2) }
     }
     await release.open()
@@ -337,7 +337,7 @@ private struct ReplaceUploads: TaskMode {
     await withTaskGroup(of: Void.self) { group in
       for _ in 0..<64 {
         group.addTask {
-          manager.task(key: .distinct(), mode: .dropIfBusy(query: .all)) {
+          manager.task(key: .distinct(), mode: .discardIfBusy(query: .all)) {
             await release.wait()
             invocations.modify { $0 += 1 }
           }

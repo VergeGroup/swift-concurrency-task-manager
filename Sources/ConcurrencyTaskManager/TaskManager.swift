@@ -8,7 +8,7 @@ public protocol TaskKeyType {
 /**
  A shared key that groups tasks for queries within a manager.
 
- Multiple tasks can share a key and run concurrently. With `.waitInCurrent`, they run in submission order.
+ Multiple tasks can share a key and run concurrently. With `.waitForExisting`, they run in submission order.
  Use the returned task handle to cancel one operation or `cancel(key:)` to cancel the group.
 
  ```swift

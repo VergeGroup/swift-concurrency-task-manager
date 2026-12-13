@@ -39,28 +39,53 @@ extension TaskMode where Self == Limit {
     // Infer the mode before checking its type so the expected type cannot
     // influence overload resolution.
     func infer<Mode: TaskMode>(_ mode: Mode) -> Mode { mode }
-    let drop = infer(.dropCurrent(query: .key("search")))
-    let wait = infer(.waitInCurrent(query: .key("save")))
-    let reject = infer(.dropIfBusy(query: .all))
-    let _: DropCurrent<TaskKeyQuery> = drop
-    let _: WaitInCurrent<TaskKeyQuery> = wait
-    let _: DropIfBusy<AllTasksQuery> = reject
+    let cancel = infer(.cancelExisting(query: .key("search")))
+    let wait = infer(.waitForExisting(query: .key("save")))
+    let discard = infer(.discardIfBusy(query: .all))
+    let _: CancelExisting<TaskKeyQuery> = cancel
+    let _: WaitForExisting<TaskKeyQuery> = wait
+    let _: DiscardIfBusy<AllTasksQuery> = discard
 
-    let modes: [any TaskMode] = [DropCurrent(), WaitInCurrent(), DropIfBusy()]
-    #expect(modes[0] is DropCurrent<SameKeyQuery>)
-    #expect(modes[1] is WaitInCurrent<SameKeyQuery>)
-    #expect(modes[2] is DropIfBusy<SameKeyQuery>)
+    let modes: [any TaskMode] = [CancelExisting(), WaitForExisting(), DiscardIfBusy()]
+    #expect(modes[0] is CancelExisting<SameKeyQuery>)
+    #expect(modes[1] is WaitForExisting<SameKeyQuery>)
+    #expect(modes[2] is DiscardIfBusy<SameKeyQuery>)
+  }
+
+  @Test
+  @available(*, deprecated)
+  func legacyModeNamesPreserveQueryTypes() {
+    let defaults: [any TaskMode] = [.dropCurrent, .waitInCurrent, .dropIfBusy]
+    #expect(defaults[0] is CancelExisting<SameKeyQuery>)
+    #expect(defaults[1] is WaitForExisting<SameKeyQuery>)
+    #expect(defaults[2] is DiscardIfBusy<SameKeyQuery>)
+
+    let _: DropCurrent<SameKeyQuery> = DropCurrent()
+    let _: WaitInCurrent<SameKeyQuery> = WaitInCurrent()
+    let _: DropIfBusy<SameKeyQuery> = DropIfBusy()
+
+    let query: any TaskQuery = .all
+    let modes: [any TaskMode] = [
+      .dropCurrent(query: .key("a")), .waitInCurrent(query: .all), .dropIfBusy(query: .sameKey),
+      .dropCurrent(query: query), .waitInCurrent(query: query), .dropIfBusy(query: query),
+    ]
+    #expect(modes[0] is CancelExisting<TaskKeyQuery>)
+    #expect(modes[1] is WaitForExisting<AllTasksQuery>)
+    #expect(modes[2] is DiscardIfBusy<SameKeyQuery>)
+    #expect(modes[3] is CancelExisting<AnyTaskQuery>)
+    #expect(modes[4] is WaitForExisting<AnyTaskQuery>)
+    #expect(modes[5] is DiscardIfBusy<AnyTaskQuery>)
   }
 
   @Test @MainActor func modesAcceptRuntimeSelectedQueries() async throws {
     let manager = TaskManager()
     let query: any TaskQuery = .key("a")
-    let first = manager.task(key: "a", mode: .waitInCurrent) {
+    let first = manager.task(key: "a", mode: .waitForExisting) {
       Issue.record("Replaced operation ran")
     }
-    let rejected = manager.task(key: "b", mode: .dropIfBusy(query: query)) {}
-    let waiting = manager.task(key: "c", mode: .waitInCurrent(query: query)) { 1 }
-    let replacement = manager.task(key: "d", mode: .dropCurrent(query: query)) { 2 }
+    let rejected = manager.task(key: "b", mode: .discardIfBusy(query: query)) {}
+    let waiting = manager.task(key: "c", mode: .waitForExisting(query: query)) { 1 }
+    let replacement = manager.task(key: "d", mode: .cancelExisting(query: query)) { 2 }
 
     await expectCancellation(from: first)
     await expectCancellation(from: rejected)
@@ -70,16 +95,16 @@ extension TaskMode where Self == Limit {
 
   @Test @MainActor func sameKeyIsResolvedForEachSubmission() async throws {
     let manager = TaskManager()
-    let replace = DropCurrent(query: .sameKey)
+    let replace = CancelExisting(query: .sameKey)
     let first = manager.task(key: "a", mode: replace) {
       Issue.record("Replaced operation ran")
     }
     let other = manager.task(key: "b", mode: replace) { 1 }
-    let latest = manager.task(key: "a", mode: .dropCurrent(query: .sameKey)) { 2 }
-    let rejected = manager.task(key: "b", mode: .dropIfBusy(query: .sameKey)) {
+    let latest = manager.task(key: "a", mode: .cancelExisting(query: .sameKey)) { 2 }
+    let rejected = manager.task(key: "b", mode: .discardIfBusy(query: .sameKey)) {
       Issue.record("Rejected operation ran")
     }
-    let next = manager.task(key: "a", mode: .waitInCurrent(query: .sameKey)) { 3 }
+    let next = manager.task(key: "a", mode: .waitForExisting(query: .sameKey)) { 3 }
 
     #expect(first.isCancelled)
     #expect(rejected.isCancelled)
@@ -125,8 +150,8 @@ extension TaskMode where Self == Limit {
   func storedMode(replace: Bool) async throws {
     let manager = TaskManager()
     let release = NonCooperativeGate()
-    let mode: any TaskMode = replace ? .dropCurrent : .waitInCurrent
-    let first = manager.task(key: "a", mode: .waitInCurrent) {
+    let mode: any TaskMode = replace ? .cancelExisting : .waitForExisting
+    let first = manager.task(key: "a", mode: .waitForExisting) {
       await release.wait()
       return 1
     }

@@ -34,7 +34,7 @@ import Testing
 
     // Keep every operation pending so an accidental full snapshot grows each time.
     for _ in 0..<256 {
-      let submission = TaskSubmissionContext.resolve(key: key, mode: .waitInCurrent, store: store)
+      let submission = TaskSubmissionContext.resolve(key: key, mode: .waitForExisting, store: store)
       #expect(submission.dependencies.count == 1)
       #expect(submission.dependencies[previous.id] === previous.completion)
       let next = TaskNode(key: key) { _ in }
@@ -51,12 +51,12 @@ import Testing
     store.insert(first, dependencies: [:])
     store.insert(second, dependencies: [:])
 
-    let join = TaskSubmissionContext.resolve(key: key, mode: .waitInCurrent, store: store)
+    let join = TaskSubmissionContext.resolve(key: key, mode: .waitForExisting, store: store)
     #expect(Set(join.dependencies.keys) == [first.id, second.id])
     let joined = TaskNode(key: key) { _ in }
     store.insert(joined, dependencies: join.dependencies)
 
-    let next = TaskSubmissionContext.resolve(key: key, mode: .waitInCurrent, store: store)
+    let next = TaskSubmissionContext.resolve(key: key, mode: .waitForExisting, store: store)
     #expect(next.dependencies.count == 1)
     #expect(next.dependencies[joined.id] === joined.completion)
   }
