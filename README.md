@@ -43,7 +43,9 @@ Or add it through Xcode:
 
 ### TaskKey
 
-A `TaskKey` is a unique identifier that groups related operations. Tasks with the same key are managed together, allowing you to control their execution behavior.
+A `TaskKey` groups related tasks for queries within a manager. The mode controls execution order. Tasks sharing a key can run concurrently, or you can use `.waitForExisting` to run them in submission order.
+
+For example, if three saves share the key `"document"` and all three are still registered, `manager.count(query: .key("document"))` returns 3. Calling `manager.cancel(key: "document")` cancels all three. To cancel just one save, call `cancel()` on its returned task handle.
 
 ```swift
 // Type-based keys for strong typing
@@ -65,15 +67,64 @@ let key = TaskKey.code() // Uses file:line:column
 
 ### Execution Modes
 
-TaskManager provides three built-in modes.
+TaskManager provides four built-in modes.
 
-- **`.dropCurrent`** - Cancels running and queued work for the key before accepting the new task
-- **`.waitInCurrent`** - Queues the new task to run after existing tasks complete
-- **`.dropIfBusy`** - Discards the new task if the same key already has running or queued work, including while the manager is paused. The submitted operation is never invoked, and awaiting the returned task's `value` throws `CancellationError`.
+- **`.concurrent`** - Accepts the new task without waiting for or cancelling existing work, even on the same key
+- **`.cancelExisting`** - Cancels running and queued work for the key before accepting the new task
+- **`.waitForExisting`** - Waits for all earlier operations still registered under the same key
+- **`.discardIfBusy`** - Discards the new task if the same key already has running or queued work. The submitted operation is never invoked, and awaiting the returned task's `value` throws `CancellationError`.
+
+### Task Queries
+
+Use a query to select earlier operations across keys. For example, wait for the uploads that were registered when the export was submitted.
+
+```swift
+manager.task(key: "uploads", mode: .concurrent) {
+    try await uploadFirstPhoto()
+}
+manager.task(key: "uploads", mode: .concurrent) {
+    try await uploadSecondPhoto()
+}
+manager.task(key: "export", mode: .waitForExisting(query: .key("uploads"))) {
+    try await exportAlbum()
+}
+```
+
+- `.waitForExisting(query:)` waits for a snapshot of matches to finish, including failures and cancellation cleanup. Later submissions do not extend the wait. Check results separately if success is required.
+- `.cancelExisting(query:)` cancels matching registrations before starting the new operation. Cancellation is cooperative, so cleanup may overlap with the replacement.
+- `.discardIfBusy(query:)` rejects the new operation if anything matches. The check and registration are atomic.
+
+`.concurrent` takes no query. The shorthand `.cancelExisting` means `.cancelExisting(query: .sameKey)`, and the same default applies to `.waitForExisting` and `.discardIfBusy`. The manager resolves `.sameKey` on each submission, so you can reuse one mode across keys. For a standalone call such as `manager.cancel(query: .key("uploads"))`, supply the key explicitly.
+
+An explicit query replaces the default `.sameKey` condition. In the example above, the export waits for existing uploads and can run alongside earlier exports.
+
+Swift infers the concrete query type. For explicit annotations, use `CancelExisting<SameKeyQuery>` for `CancelExisting()` or `CancelExisting<TaskKeyQuery>` for a fixed key. Use `any TaskMode` to store different kinds of modes together.
+
+```swift
+let count = manager.count(query: .key("uploads"))
+let busy = manager.exists(query: .key("export"))
+manager.cancel(query: .key("uploads"))
+```
+
+Queries include running and waiting registrations. When the manager cancels an operation, it leaves the query results immediately. `waitForAll()` also waits for any cancelled operations still finishing. Use `.all` to select every registration.
+
+For a custom predicate, conform to `TaskQuery`. The manager evaluates `matches` under its lock. Keep it fast, avoid side effects and do not call back into the manager.
+
+```swift
+struct MatchingKeys: TaskQuery {
+    let keys: Set<TaskKey>
+
+    func matches(_ task: TaskMetadata) -> Bool {
+        keys.contains(task.key)
+    }
+}
+
+manager.cancel(query: MatchingKeys(keys: ["uploads", "export"]))
+```
 
 ### Custom Modes
 
-Implement `TaskMode` to decide which submissions to accept. For example, this mode limits the total number of running and queued tasks per key.
+Implement `TaskMode` to decide which submissions to accept. For example, this mode admits up to `count` operations per key and lets them run concurrently.
 
 ```swift
 struct Limit: TaskMode {
@@ -95,11 +146,27 @@ manager.task(key: "upload", mode: Limit(count: 3)) {
 
 The manager calls `submit` synchronously under its lock. Keep it brief and avoid calling back into the manager. The manager applies the recorded actions once when `submit` returns. The last call to `enqueue()` or `discard()` wins, with discard as the default. Calling `cancelCurrent()` independently cancels all existing work for the key and resets the context's count to zero.
 
-Existing calls like `mode: .dropCurrent` still work. Replace `TaskManager.Mode` type annotations with `any TaskMode` and explicit references like `TaskManager.Mode.dropCurrent` with `DropCurrent()`. Switches over the former enum must also account for custom modes.
+`context.enqueue()` accepts the operation without adding dependencies. If your custom mode relied on automatic same-key ordering, call `context.waitFor(query: .sameKey)` before `context.enqueue()`. You can call `waitFor(query:)` more than once to wait for multiple sets of operations.
+
+Use `context.exists(query:)`, `count(query:)`, `cancel(query:)` and `waitFor(query:)` to combine decisions. `context.sameKey` is shorthand for `.key(context.key)`. A cancellation hides matches from subsequent queries in that submission. A wait recorded before a cancellation is preserved. No action ever selects the new operation itself.
+
+### Migrating mode names
+
+The old shorthand, `(query:)` overloads and type aliases still compile with deprecation warnings. Swift suggests the corresponding new name.
+
+| Previous mode | Current mode | Previous type | Current type |
+| --- | --- | --- | --- |
+| `.dropCurrent` | `.cancelExisting` | `DropCurrent` | `CancelExisting` |
+| `.waitInCurrent` | `.waitForExisting` | `WaitInCurrent` | `WaitForExisting` |
+| `.dropIfBusy` | `.discardIfBusy` | `DropIfBusy` | `DiscardIfBusy` |
+
+The three types now take a query type. Calls such as `DropCurrent()` infer `SameKeyQuery`. If you used a non-generic type in a function signature, change it to the corresponding specialization, for example `func mode() -> CancelExisting<SameKeyQuery>`.
+
+When migrating from the former `TaskManager.Mode` enum, replace type annotations with `any TaskMode` and explicit references like `TaskManager.Mode.dropCurrent` with `CancelExisting()`. Switches over the former enum must also account for custom modes.
 
 ### Task Isolation
 
-Tasks are isolated by their keys, meaning operations with different keys run concurrently, while operations with the same key are managed according to their mode.
+Independent keys may run concurrently. Dependencies point only to earlier registrations. An operation that is waiting can be cancelled through its returned task handle without cancelling its prerequisites. If B waits for A and C waits for B, cancelling B before it starts lets B finish immediately while C still waits for A. Cancelling a running operation lets its dependents proceed once the operation exits.
 
 ## 💡 Basic Usage
 
@@ -108,10 +175,10 @@ Tasks are isolated by their keys, meaning operations with different keys run con
 ```swift
 let manager = TaskManager()
 
-// Drop any existing user fetch and start a new one
+// Cancel any existing user fetch and start a new one
 let task = manager.task(
     key: TaskKey("user-fetch"),
-    mode: .dropCurrent
+    mode: .cancelExisting
 ) {
     let user = try await api.fetchUser()
     return user
@@ -131,7 +198,7 @@ class SearchViewModel {
         // Cancel previous search when user types
         taskManager.task(
             key: TaskKey("search"),
-            mode: .dropCurrent
+            mode: .cancelExisting
         ) {
             // Debounce
             try await Task.sleep(for: .milliseconds(300))
@@ -168,7 +235,7 @@ struct UserProfileView: View {
                 taskManager.taskWithBinding(
                     isRunning: $isLoading,
                     key: TaskKey("fetch-user"),
-                    mode: .dropCurrent
+                    mode: .cancelExisting
                 ) {
                     user = try await api.fetchCurrentUser()
                 }
@@ -189,7 +256,7 @@ Create sophisticated task isolation strategies:
 func updateUserStatus(userID: String, isFavorite: Bool) {
     let key = TaskKey(UserOperations.self).combined(userID)
 
-    taskManager.task(key: key, mode: .dropCurrent) {
+    taskManager.task(key: key, mode: .cancelExisting) {
         try await api.updateUserStatus(userID, favorite: isFavorite)
     }
 }
@@ -200,7 +267,7 @@ func downloadImage(url: URL, size: ImageSize) {
         .combined(url.absoluteString)
         .combined(size.rawValue)
 
-    taskManager.task(key: key, mode: .waitInCurrent) {
+    taskManager.task(key: key, mode: .waitForExisting) {
         try await imageLoader.download(url, size: size)
     }
 }
@@ -208,43 +275,18 @@ func downloadImage(url: URL, size: ImageSize) {
 
 ### Concurrent Operations
 
-Execute multiple operations concurrently:
+Use `.concurrent` to upload photos independently under one key. A later `.waitForExisting` waits for the outstanding uploads on that key, regardless of their completion order or results.
 
 ```swift
-// Tasks with different keys run concurrently
-taskManager.task(key: TaskKey("fetch-user"), mode: .dropCurrent) {
-    userData = try await api.fetchUser()
+for photo in photos {
+    taskManager.task(key: "uploads", mode: .concurrent) {
+        try await upload(photo)
+    }
 }
 
-taskManager.task(key: TaskKey("fetch-posts"), mode: .dropCurrent) {
-    posts = try await api.fetchPosts()
+taskManager.task(key: "uploads", mode: .waitForExisting) {
+    try await refreshAlbum()
 }
-
-taskManager.task(key: TaskKey("fetch-settings"), mode: .dropCurrent) {
-    settings = try await api.fetchSettings()
-}
-```
-
-### Task State Management
-
-Control task execution flow:
-
-```swift
-let manager = TaskManager()
-
-// Pause all task execution
-manager.setIsRunning(false)
-
-// Tasks will queue but not execute
-manager.task(key: TaskKey("operation"), mode: .waitInCurrent) {
-    // This won't run until isRunning is true
-}
-
-// Resume execution
-manager.setIsRunning(true)
-
-// Check if a specific task is running
-let isRunning = manager.isRunning(for: TaskKey("operation"))
 ```
 
 ### Error Handling
@@ -255,7 +297,7 @@ TaskManager preserves Swift's native error handling:
 do {
     let result = try await taskManager.task(
         key: TaskKey("risky-operation"),
-        mode: .dropCurrent
+        mode: .cancelExisting
     ) {
         try await riskyOperation()
     }.value
@@ -276,7 +318,7 @@ class UserRepository {
 
     func fetchUser(id: String, forceRefresh: Bool = false) async throws -> User {
         let key = TaskKey(UserOperations.self).combined(id)
-        let mode: any TaskMode = forceRefresh ? .dropCurrent : .waitInCurrent
+        let mode: any TaskMode = forceRefresh ? .cancelExisting : .waitForExisting
 
         return try await taskManager.task(key: key, mode: mode) {
             // Check cache first
@@ -305,7 +347,7 @@ class ProductListViewModel {
     func loadProducts(category: String? = nil) {
         taskManager.task(
             key: TaskKey("load-products").combined(category ?? "all"),
-            mode: .dropCurrent
+            mode: .cancelExisting
         ) {
             await MainActor.run { self.isLoading = true }
             defer { Task { @MainActor in self.isLoading = false } }
@@ -327,16 +369,18 @@ The main class that manages task execution with thread-safe operations.
 
 #### Methods
 
-- `task(label:key:mode:priority:operation:)` - Submit a task for execution
-- `taskDetached(label:key:mode:priority:operation:)` - Submit a detached task
-- `setIsRunning(_:)` - Control task execution state
-- `isRunning(for:)` - Check if a task is running for a given key
+- `task(key:mode:priority:_:)` - Submit a task for execution
+- `taskDetached(key:mode:priority:_:)` - Submit a detached task
+- `isRunning(for:)` - Check for running or waiting work on a key
+- `exists(query:)` / `count(query:)` - Inspect matching registrations
+- `cancel(query:)` - Cancel matching registrations
+- `waitForAll()` - Wait for a snapshot of unfinished operations
 - `cancel(key:)` - Cancel tasks for a specific key
 - `cancelAll()` - Cancel all managed tasks
 
 ### TaskKey
 
-Identifies and groups related tasks.
+Groups related tasks for queries.
 
 #### Initialization
 

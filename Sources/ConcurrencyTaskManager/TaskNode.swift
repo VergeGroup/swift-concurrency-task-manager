@@ -1,72 +1,64 @@
 import Foundation
 import os.lock
 
-struct TaskNode: CustomStringConvertible, Sendable, Equatable {
-
-  private struct StateFlags: OptionSet, Sendable {
-    let rawValue: UInt8
-
-    init(rawValue: UInt8) {
-      self.rawValue = rawValue
-    }
-
-    static let activated   = StateFlags(rawValue: 1 << 0)
-    static let finished    = StateFlags(rawValue: 1 << 1)
-    static let invalidated = StateFlags(rawValue: 1 << 2)
-    static let started     = StateFlags(rawValue: 1 << 3)
-  }
+final class TaskNode: Sendable {
+  private typealias Factory = @Sendable (TaskNode) async -> Void
 
   private struct State: Sendable {
-    var flags: StateFlags = []
-    var anyTask: Task<Void, Error>?
-    var continuations: [CheckedContinuation<Void, Never>] = []
-
-    mutating func finish() -> [CheckedContinuation<Void, Never>]? {
-      guard flags.insert(.finished).inserted else { return nil }
-      let waiters = continuations
-      continuations.removeAll()
-      return waiters
-    }
+    var factory: Factory?
+    var worker: Task<Void, Never>?
+    var dependencies: [TaskCompletion] = []
+    var started = false
+    var invalidated = false
   }
 
-  /// Completes the caller-facing task when this node is invalidated before invocation.
-  private let onInvalidation: @Sendable () -> Void
-
-  private let taskFactory: @Sendable (TaskNode) async -> Void
-  private let label: String
+  let metadata: TaskMetadata
   let id: UUID
+  let completion = TaskCompletion()
+  private let onInvalidation: @Sendable () -> Void
   private let state: OSAllocatedUnfairLock<State>
 
   init(
-    label: String = "",
+    id: UUID = UUID(),
+    key: TaskKey = .distinct(),
     onInvalidation: @escaping @Sendable () -> Void = {},
     @_inheritActorContext taskFactory: @escaping @Sendable @isolated(any) (TaskNode) async -> Void
   ) {
-    self.label = label
-    self.id = UUID()
+    self.metadata = TaskMetadata(key: key)
+    self.id = id
     self.onInvalidation = onInvalidation
-    self.taskFactory = taskFactory
-    self.state = OSAllocatedUnfairLock(initialState: State())
+    self.state = OSAllocatedUnfairLock(initialState: State(factory: taskFactory))
   }
 
-  /// Starts the deferred task
-  func activate() {
+  /// Publish dependencies before unlocking. Another submitter can already
+  /// depend on or invalidate this registration before its worker starts.
+  func setDependencies(_ dependencies: [TaskCompletion]) {
+    state.withLock { $0.dependencies = dependencies }
+  }
+
+  var isInvalidated: Bool { state.withLock { $0.invalidated } }
+
+  func activate(priority: TaskPriority? = nil) {
     state.withLock { state in
-      guard state.flags.contains(.activated) == false else { return }
-      guard state.flags.contains(.invalidated) == false else { return }
-      guard state.anyTask == nil else { return }
+      guard state.worker == nil, !state.invalidated, state.factory != nil else { return }
+      state.worker = Task(priority: priority) { [dependencies = state.dependencies] in
+        do {
+          try await TaskCompletion.waitForDependencies(dependencies)
+        } catch {
+          // Invalidation already completed the caller and signalled our successors.
+          return
+        }
 
-      state.flags.insert(.activated)
-
-      Log.debug(.taskNode, "activate: \(label) <\(self.id)>")
-
-      state.anyTask = Task<Void, Error> { [stateRef = self.state, taskFactory = self.taskFactory] in
-
-        await taskFactory(self)
-
-        guard let waiters = stateRef.withLock({ $0.finish() }) else { return }
-        for waiter in waiters {
-          waiter.resume()
+        // Leave the operation in the node until ready so cancellation can release
+        // its captures immediately, even when a predecessor never cooperates.
+        let factory = self.state.withLock { state -> Factory? in
+          guard !state.invalidated else { return nil }
+          defer { state.factory = nil }
+          return state.factory
+        }
+        if let factory {
+          await factory(self)
+          self.completion.finish()
         }
       }
     }
@@ -79,60 +71,46 @@ struct TaskNode: CustomStringConvertible, Sendable, Equatable {
   ) async throws -> Return {
     try Task.checkCancellation()
     try state.withLock { state in
-      guard state.flags.contains(.invalidated) == false else {
-        throw CancellationError()
-      }
-      state.flags.insert(.started)
+      guard !state.invalidated else { throw CancellationError() }
+      state.started = true
+      state.dependencies.removeAll()
     }
     return try await operation()
   }
 
-  /// Returns whether invalidation completed the node before the operation started.
+  /// Mark invalid under the manager lock, but invoke cancellation handlers only after unlocking.
+  struct Invalidation: Sendable {
+    let started: Bool
+    let notify: @Sendable () -> Void
+  }
+
+  func prepareInvalidation() -> Invalidation? {
+    state.withLock { state in
+      guard !state.invalidated else { return nil }
+      state.invalidated = true
+      defer { state.factory = nil }
+      return Invalidation(started: state.started) {
+        [worker = state.worker, started = state.started, dependencies = state.dependencies,
+         discarded = state.factory] in
+        // Release captures only after leaving both locks.
+        defer { withExtendedLifetime(discarded) {} }
+        worker?.cancel()
+        if !started {
+          self.onInvalidation()
+          self.completion.finish(inheriting: dependencies)
+        }
+      }
+    }
+  }
+
   @discardableResult
   func invalidate() -> Bool {
-    let invalidation = state.withLock { state
-      -> (task: Task<Void, Error>?, waiters: [CheckedContinuation<Void, Never>]?)? in
-      guard state.flags.contains(.invalidated) == false else { return nil }
-
-      Log.debug(.taskNode, "invalidated \(label) <\(self.id)>")
-      state.flags.insert(.invalidated)
-      if state.flags.contains(.started) {
-        return (state.anyTask, nil)
-      }
-      return (state.anyTask, state.finish())
-    }
-
-    guard let invalidation else { return false }
-    invalidation.task?.cancel()
-    guard let waiters = invalidation.waiters else { return false }
-
-    onInvalidation()
-    for waiter in waiters {
-      waiter.resume()
-    }
-    return true
+    guard let invalidation = prepareInvalidation() else { return false }
+    invalidation.notify()
+    return !invalidation.started
   }
 
   func waitForCompletion() async {
-    await withCheckedContinuation { continuation in
-      let alreadyFinished = state.withLock { state in
-        guard state.flags.contains(.finished) == false else {
-          return true
-        }
-        state.continuations.append(continuation)
-        return false
-      }
-      if alreadyFinished {
-        continuation.resume()
-      }
-    }
-  }
-
-  var description: String {
-    "<\(id)>:\(label)"
-  }
-
-  static func == (lhs: TaskNode, rhs: TaskNode) -> Bool {
-    return lhs.id == rhs.id
+    await completion.wait()
   }
 }

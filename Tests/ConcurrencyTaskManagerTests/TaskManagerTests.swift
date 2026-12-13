@@ -15,15 +15,15 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
 
     let events: UnfairLockAtomic<[String]> = .init([])
 
-    manager.task(key: .distinct(), mode: .dropCurrent) {
+    manager.task(key: .distinct(), mode: .cancelExisting) {
       await dummyTask("", nanoseconds: 1)
       events.modify { $0.append("1") }
     }
-    manager.task(key: .distinct(), mode: .dropCurrent) {
+    manager.task(key: .distinct(), mode: .cancelExisting) {
       await dummyTask("", nanoseconds: 1)
       events.modify { $0.append("2") }
     }
-    manager.task(key: .distinct(), mode: .dropCurrent) {
+    manager.task(key: .distinct(), mode: .cancelExisting) {
       await dummyTask("", nanoseconds: 1)
       events.modify { $0.append("3") }
     }
@@ -34,7 +34,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
 
   }
 
-  @Test func dropCurrentTaskInKey() async {
+  @Test func cancelExistingTaskInKey() async {
 
     let manager = TaskManager()
 
@@ -42,7 +42,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
 
     for i in (0..<10) {
       try? await Task.sleep(nanoseconds: 100_000_000)
-      manager.task(key: .init("request"), mode: .dropCurrent) {
+      manager.task(key: .init("request"), mode: .cancelExisting) {
         await dummyTask("", nanoseconds: 1_000_000_000)
         guard Task.isCancelled == false else { return }
         events.modify { $0.append("\(i)") }
@@ -60,7 +60,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
 
     let events: UnfairLockAtomic<[String]> = .init([])
 
-    manager.task(key: .init("request"), mode: .dropCurrent) {
+    manager.task(key: .init("request"), mode: .cancelExisting) {
       await dummyTask("", nanoseconds: 5_000_000)
       guard Task.isCancelled == false else { return }
       events.modify { $0.append("1") }
@@ -68,7 +68,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
 
     try? await Task.sleep(nanoseconds: 1_000)
 
-    manager.task(key: .init("request"), mode: .waitInCurrent) {
+    manager.task(key: .init("request"), mode: .waitForExisting) {
       await dummyTask("", nanoseconds: 5_000_000)
       guard Task.isCancelled == false else { return }
       events.modify { $0.append("2") }
@@ -79,55 +79,25 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     #expect(events.value == ["1", "2"])
   }
 
-  @Test func isRunning() async {
-
-    let manager = TaskManager()
-
-    let callCount = UnfairLockAtomic<Int>(0)
-    let _isRunning = UnfairLockAtomic<Bool>(false)
-    manager.setIsRunning(false)
-
-    _ = manager.task(key: .init("request"), mode: .waitInCurrent) {
-      print("done 1")
-      callCount.modify { $0 += 1 }
-      #expect(_isRunning.value == true)
-    }
-
-    _ = manager.task(key: .init("request"), mode: .waitInCurrent) {
-      print("done 2")
-      callCount.modify { $0 += 1 }
-      #expect(_isRunning.value == true)
-    }
-
-    try? await Task.sleep(nanoseconds: 1_000_000_000)
-
-    _isRunning.modify { $0 = true }
-    manager.setIsRunning(true)
-
-    try? await Task.sleep(nanoseconds: 1_000_000_000)
-
-    #expect(callCount.value == 2)
-  }
-
   @Test func cancelSpecificKey() async {
     let manager = TaskManager()
 
     let events: UnfairLockAtomic<[String]> = .init([])
 
     // Start tasks with different keys
-    manager.task(key: .init("key1"), mode: .dropCurrent) {
+    manager.task(key: .init("key1"), mode: .cancelExisting) {
       await dummyTask("", nanoseconds: 1_000_000_000)
       guard Task.isCancelled == false else { return }
       events.modify { $0.append("key1") }
     }
 
-    manager.task(key: .init("key2"), mode: .dropCurrent) {
+    manager.task(key: .init("key2"), mode: .cancelExisting) {
       await dummyTask("", nanoseconds: 1_000_000_000)
       guard Task.isCancelled == false else { return }
       events.modify { $0.append("key2") }
     }
 
-    manager.task(key: .init("key3"), mode: .dropCurrent) {
+    manager.task(key: .init("key3"), mode: .cancelExisting) {
       await dummyTask("", nanoseconds: 1_000_000_000)
       guard Task.isCancelled == false else { return }
       events.modify { $0.append("key3") }
@@ -152,19 +122,19 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let events: UnfairLockAtomic<[String]> = .init([])
 
     // Queue multiple tasks on the same key
-    manager.task(key: .init("queue"), mode: .waitInCurrent) {
+    manager.task(key: .init("queue"), mode: .waitForExisting) {
       await dummyTask("", nanoseconds: 500_000_000)
       guard Task.isCancelled == false else { return }
       events.modify { $0.append("task1") }
     }
 
-    manager.task(key: .init("queue"), mode: .waitInCurrent) {
+    manager.task(key: .init("queue"), mode: .waitForExisting) {
       await dummyTask("", nanoseconds: 500_000_000)
       guard Task.isCancelled == false else { return }
       events.modify { $0.append("task2") }
     }
 
-    manager.task(key: .init("queue"), mode: .waitInCurrent) {
+    manager.task(key: .init("queue"), mode: .waitForExisting) {
       await dummyTask("", nanoseconds: 500_000_000)
       guard Task.isCancelled == false else { return }
       events.modify { $0.append("task3") }
@@ -192,7 +162,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     // Verify manager still works after cancelling nonexistent key
     let completed = UnfairLockAtomic<Bool>(false)
 
-    manager.task(key: .init("test"), mode: .dropCurrent) {
+    manager.task(key: .init("test"), mode: .cancelExisting) {
       completed.modify { $0 = true }
     }
 
@@ -201,27 +171,27 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     #expect(completed.value)
   }
 
-  @Test func dropIfBusyPreservesRunningAndQueuedWork() async throws {
+  @Test func discardIfBusyPreservesRunningAndQueuedWork() async throws {
     let manager = TaskManager()
     let key = TaskKey("refresh")
     let started = NonCooperativeGate()
     let finish = NonCooperativeGate()
     let didStartDiscardedTask = UnfairLockAtomic(false)
 
-    let running = manager.task(key: key, mode: .dropIfBusy) {
+    let running = manager.task(key: key, mode: .discardIfBusy) {
       await started.open()
       await finish.wait()
       return "running"
     }
     await started.wait()
 
-    let queued = manager.task(key: key, mode: .waitInCurrent) { "queued" }
-    let discarded = manager.taskDetached(key: key, mode: .dropIfBusy) {
+    let queued = manager.task(key: key, mode: .waitForExisting) { "queued" }
+    let discarded = manager.taskDetached(key: key, mode: .discardIfBusy) {
       didStartDiscardedTask.value = true
     }
     #expect(discarded.isCancelled)
 
-    let independent = manager.task(key: "other", mode: .dropIfBusy) { "independent" }
+    let independent = manager.task(key: "other", mode: .discardIfBusy) { "independent" }
     let independentResult = await independent.result
 
     await finish.open()
@@ -231,20 +201,21 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     #expect(try await queued.value == "queued")
     #expect(try independentResult.get() == "independent")
 
-    let next = manager.task(key: key, mode: .dropIfBusy) { "next" }
+    let next = manager.task(key: key, mode: .discardIfBusy) { "next" }
     #expect(try await next.value == "next")
   }
 
-  @Test func dropIfBusyDiscardsWorkForAnOccupiedKeyWhilePaused() async throws {
+  @Test func discardIfBusyDiscardsWorkWhileWaitingForADependency() async throws {
     let manager = TaskManager()
     let key = TaskKey("refresh")
     let events = UnfairLockAtomic<[String]>([])
-    manager.setIsRunning(false)
+    let release = NonCooperativeGate()
+    manager.task(key: "dependency", mode: .waitForExisting) { await release.wait() }
 
-    let first = manager.task(key: key, mode: .dropIfBusy) {
+    let first = manager.task(key: key, mode: .waitForExisting(query: .key("dependency"))) {
       events.modify { $0.append("first") }
     }
-    let discarded = manager.task(key: key, mode: .dropIfBusy) {
+    let discarded = manager.task(key: key, mode: .discardIfBusy) {
       events.modify { $0.append("discarded") }
     }
     #expect(discarded.isCancelled)
@@ -257,7 +228,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     }
     #expect(await waitUntil { discardedCompleted.value })
 
-    manager.setIsRunning(true)
+    await release.open()
 
     try await first.value
     #expect(events.value == ["first"])
@@ -274,7 +245,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let replacementTaskStarted = NonCooperativeGate()
     let didStartQueuedTask = UnfairLockAtomic(false)
 
-    let oldTask = manager.task(label: "old", key: key, mode: .dropCurrent) {
+    let oldTask = manager.task(key: key, mode: .cancelExisting) {
       await oldTaskStarted.open()
       await oldTaskGate.wait()
       await oldOperationFinished.open()
@@ -282,14 +253,14 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
 
     await oldTaskStarted.wait()
 
-    let replacementTask = manager.task(label: "replacement", key: key, mode: .dropCurrent) {
+    let replacementTask = manager.task(key: key, mode: .cancelExisting) {
       await replacementTaskStarted.open()
       await replacementTaskGate.wait()
     }
 
     await replacementTaskStarted.wait()
 
-    let queuedTask = manager.task(label: "queued", key: key, mode: .waitInCurrent) {
+    let queuedTask = manager.task(key: key, mode: .waitForExisting) {
       didStartQueuedTask.value = true
     }
 
@@ -325,7 +296,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let releaseHead = NonCooperativeGate()
     let didRelease = UnfairLockAtomic(false)
 
-    let running = manager.task(key: key, mode: .waitInCurrent) {
+    let running = manager.task(key: key, mode: .waitForExisting) {
       await started.open()
       await releaseHead.wait()
     }
@@ -337,7 +308,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
         #expect(manager.isRunning(for: key) == false)
         didRelease.value = true
       }
-      queued = manager.task(key: key, mode: .waitInCurrent) {
+      queued = manager.task(key: key, mode: .waitForExisting) {
         withExtendedLifetime(capture) {
           _ = Issue.record("The queued operation must not run")
         }
@@ -357,7 +328,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let manager = TaskManager()
     let didStart = UnfairLockAtomic(false)
 
-    let task = manager.task(key: "cancel-before-entry", mode: .dropCurrent) {
+    let task = manager.task(key: "cancel-before-entry", mode: .cancelExisting) {
       didStart.value = true
     }
     // The inherited MainActor operation cannot enter until this test suspends.
@@ -373,7 +344,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let key = TaskKey("cancel-key-before-entry")
     let didStart = UnfairLockAtomic(false)
 
-    let task = manager.task(key: key, mode: .dropCurrent) {
+    let task = manager.task(key: key, mode: .cancelExisting) {
       didStart.value = true
     }
     manager.cancel(key: key)
@@ -388,10 +359,10 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let key = TaskKey("replace-before-entry")
     let events = UnfairLockAtomic<[String]>([])
 
-    let oldTask = manager.task(key: key, mode: .dropCurrent) {
+    let oldTask = manager.task(key: key, mode: .cancelExisting) {
       events.modify { $0.append("old") }
     }
-    let replacement = manager.task(key: key, mode: .dropCurrent) {
+    let replacement = manager.task(key: key, mode: .cancelExisting) {
       events.modify { $0.append("replacement") }
     }
 
@@ -407,7 +378,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     let replacementTaskGate = NonCooperativeGate()
 
     let oldTaskStarted = NonCooperativeGate()
-    let oldTask = manager.task(label: "old", key: key, mode: .dropCurrent) {
+    let oldTask = manager.task(key: key, mode: .cancelExisting) {
       await oldTaskStarted.open()
       await oldTaskGate.wait()
     }
@@ -415,7 +386,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
     await oldTaskStarted.wait()
 
     let didStartQueuedTask = UnfairLockAtomic(false)
-    let queuedTask = manager.task(label: "queued", key: key, mode: .waitInCurrent) {
+    let queuedTask = manager.task(key: key, mode: .waitForExisting) {
       didStartQueuedTask.value = true
     }
 
@@ -429,7 +400,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
       }
     }
 
-    let replacementTask = manager.task(label: "replacement", key: key, mode: .dropCurrent) {
+    let replacementTask = manager.task(key: key, mode: .cancelExisting) {
       await replacementTaskGate.wait()
     }
 

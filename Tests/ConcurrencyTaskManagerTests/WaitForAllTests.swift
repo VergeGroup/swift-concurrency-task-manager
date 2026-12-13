@@ -8,13 +8,12 @@ import Testing
     case failed
   }
 
-  @Test func emptyManagerAndInvalidatedPausedWork() async {
+  @Test @MainActor func emptyManagerAndInvalidatedWorkBeforeEntry() async {
     let manager = TaskManager()
     await manager.waitForAll()
 
-    manager.setIsRunning(false)
-    let task = manager.task(key: "paused", mode: .waitInCurrent) {
-      Issue.record("An invalidated paused operation must not run")
+    let task = manager.task(key: "pending", mode: .waitForExisting) { @MainActor in
+      Issue.record("An invalidated operation must not run")
     }
 
     manager.cancelAll()
@@ -27,7 +26,7 @@ import Testing
   func invalidatingBeforeOperationEntryDoesNotWaitForItsActor(waitingBeforeCancellation: Bool) async {
     let manager = TaskManager()
     let key = TaskKey("actor-entry")
-    let task = manager.task(key: key, mode: .dropCurrent) { @MainActor in
+    let task = manager.task(key: key, mode: .cancelExisting) { @MainActor in
       Issue.record("An operation invalidated before actor entry must not run")
     }
     if waitingBeforeCancellation == false {
@@ -67,17 +66,17 @@ import Testing
     let queuedFinished = UnfairLockAtomic(false)
     let waiterFinished = UnfairLockAtomic(false)
 
-    manager.task(key: "serial", mode: .waitInCurrent) {
+    manager.task(key: "serial", mode: .waitForExisting) {
       await releaseHead.wait()
     }
-    let queued = manager.task(key: "serial", mode: .waitInCurrent) {
+    let queued = manager.task(key: "serial", mode: .waitForExisting) {
       defer { queuedFinished.value = true }
       await queuedStarted.open()
       await releaseQueued.wait()
       #expect(Task.isCancelled == false)
       throw OperationError.failed
     }
-    let otherKey = manager.task(key: "other", mode: .waitInCurrent) {
+    let otherKey = manager.task(key: "other", mode: .waitForExisting) {
       defer { otherKeyFinished.value = true }
       await releaseOtherKey.wait()
       #expect(Task.isCancelled == false)
@@ -95,7 +94,7 @@ import Testing
     #expect(waiterFinished.value == false)
     waiter.cancel()
 
-    manager.task(key: "serial", mode: .waitInCurrent) {
+    manager.task(key: "serial", mode: .waitForExisting) {
       await releaseLater.wait()
     }
 
@@ -145,7 +144,7 @@ import Testing
     let cleanupFinished = UnfairLockAtomic(false)
     let waiterFinished = UnfairLockAtomic(false)
 
-    let task = manager.task(key: key, mode: .waitInCurrent) {
+    let task = manager.task(key: key, mode: .waitForExisting) {
       defer { cleanupFinished.value = true }
       await started.open()
       await checkCancellation.wait()
@@ -159,7 +158,7 @@ import Testing
     }
     await started.wait()
 
-    let queued = manager.task(key: key, mode: .waitInCurrent) {
+    let queued = manager.task(key: key, mode: .waitForExisting) {
       Issue.record("An invalidated queued operation must not run")
     }
 
@@ -169,7 +168,7 @@ import Testing
     case .all:
       manager.cancelAll()
     case .replacement:
-      let replacement = manager.task(key: key, mode: .dropCurrent) {}
+      let replacement = manager.task(key: key, mode: .cancelExisting) {}
       try await replacement.value
     }
 
@@ -195,7 +194,7 @@ import Testing
 
 /// Gives tests a point after a waiter has entered the API and suspended.
 @available(macOS 15, iOS 18, tvOS 18, watchOS 11, *)
-private final class WaiterExecutor: TaskExecutor {
+final class WaiterExecutor: TaskExecutor {
 
   private let queue = DispatchQueue(label: "WaitForAllTests.waiter")
 

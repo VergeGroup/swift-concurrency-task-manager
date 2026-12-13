@@ -4,7 +4,7 @@ import SwiftUI
 ///
 /// Declare a local task manager as a private property of a view to manage work
 /// started by user interactions. Tasks with the same key follow the execution
-/// mode you pass to ``TaskManager/task(label:key:mode:priority:_:)``:
+/// mode you pass to ``TaskManager/task(key:mode:priority:_:)``.
 ///
 /// ```swift
 /// struct RefreshButton: View {
@@ -14,7 +14,7 @@ import SwiftUI
 ///   var body: some View {
 ///     Button("Refresh") {
 ///       let refresh = refresh
-///       tasks.task(key: "refresh", mode: .dropCurrent) {
+///       tasks.task(key: "refresh", mode: .cancelExisting) {
 ///         try await refresh()
 ///       }
 ///     }
@@ -91,7 +91,7 @@ private struct _View: View {
     
   var body: some View {
     Button("Start") {
-      taskManager.task(key: .distinct(), mode: .dropCurrent) { 
+      taskManager.task(key: .distinct(), mode: .cancelExisting) {
         try await Task.sleep(nanoseconds: 1_000_000_000)        
         print("Task 1")
       }

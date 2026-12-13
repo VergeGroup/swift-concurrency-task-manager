@@ -9,7 +9,7 @@ import Testing
 
     let completed = UnfairLockAtomic<Bool>(false)
 
-    let task = manager.task(key: .init("test"), mode: .dropCurrent) {
+    let task = manager.task(key: .init("test"), mode: .cancelExisting) {
       completed.modify { $0 = true }
     }
 
@@ -24,15 +24,15 @@ import Testing
 
     let events = UnfairLockAtomic<[String]>([])
 
-    let task1 = manager.task(key: .distinct(), mode: .dropCurrent) {
+    let task1 = manager.task(key: .distinct(), mode: .cancelExisting) {
       events.modify { $0.append("1") }
     }
 
-    let task2 = manager.task(key: .distinct(), mode: .dropCurrent) {
+    let task2 = manager.task(key: .distinct(), mode: .cancelExisting) {
       events.modify { $0.append("2") }
     }
 
-    let task3 = manager.task(key: .distinct(), mode: .dropCurrent) {
+    let task3 = manager.task(key: .distinct(), mode: .cancelExisting) {
       events.modify { $0.append("3") }
     }
 
@@ -49,13 +49,13 @@ import Testing
 
     let events = UnfairLockAtomic<[String]>([])
 
-    manager.task(key: .init("key1"), mode: .dropCurrent) {
+    manager.task(key: .init("key1"), mode: .cancelExisting) {
       try? await Task.sleep(nanoseconds: 500_000_000)
       guard !Task.isCancelled else { return }
       events.modify { $0.append("key1") }
     }
 
-    manager.task(key: .init("key2"), mode: .dropCurrent) {
+    manager.task(key: .init("key2"), mode: .cancelExisting) {
       try? await Task.sleep(nanoseconds: 500_000_000)
       guard !Task.isCancelled else { return }
       events.modify { $0.append("key2") }

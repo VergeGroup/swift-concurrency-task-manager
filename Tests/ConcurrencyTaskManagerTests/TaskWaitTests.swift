@@ -10,17 +10,17 @@ import Foundation
     let events = UnfairLockAtomic<[String]>([])
 
     // Create multiple tasks that wait on each other
-    let task1 = manager.task(key: .init("queue"), mode: .waitInCurrent) {
+    let task1 = manager.task(key: .init("queue"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       events.modify { $0.append("task1") }
     }
 
-    let task2 = manager.task(key: .init("queue"), mode: .waitInCurrent) {
+    let task2 = manager.task(key: .init("queue"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       events.modify { $0.append("task2") }
     }
 
-    let task3 = manager.task(key: .init("queue"), mode: .waitInCurrent) {
+    let task3 = manager.task(key: .init("queue"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       events.modify { $0.append("task3") }
     }
@@ -34,12 +34,12 @@ import Foundation
     #expect(events.value == ["task1", "task2", "task3"])
   }
 
-  @Test func dropModeCancelsPreviousTasks() async throws {
+  @Test func cancelExistingCancelsPreviousTasks() async throws {
     let manager = TaskManager()
     let events = UnfairLockAtomic<[String]>([])
 
     // First task will be cancelled
-    let task1 = manager.task(key: .init("drop-test"), mode: .dropCurrent) {
+    let task1 = manager.task(key: .init("drop-test"), mode: .cancelExisting) {
       try await Task.sleep(nanoseconds: 500_000_000) // 500ms
       events.modify { $0.append("task1") }
     }
@@ -48,7 +48,7 @@ import Foundation
     try await Task.sleep(nanoseconds: 50_000_000) // 50ms
 
     // Second task should cancel the first
-    let task2 = manager.task(key: .init("drop-test"), mode: .dropCurrent) {
+    let task2 = manager.task(key: .init("drop-test"), mode: .cancelExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       events.modify { $0.append("task2") }
     }
@@ -73,17 +73,17 @@ import Foundation
     let startTime = Date()
 
     // Tasks with different keys run concurrently
-    let task1 = manager.task(key: .init("key1"), mode: .dropCurrent) {
+    let task1 = manager.task(key: .init("key1"), mode: .cancelExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       events.modify { $0.append("task1") }
     }
 
-    let task2 = manager.task(key: .init("key2"), mode: .dropCurrent) {
+    let task2 = manager.task(key: .init("key2"), mode: .cancelExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       events.modify { $0.append("task2") }
     }
 
-    let task3 = manager.task(key: .init("key3"), mode: .dropCurrent) {
+    let task3 = manager.task(key: .init("key3"), mode: .cancelExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       events.modify { $0.append("task3") }
     }
@@ -105,7 +105,7 @@ import Foundation
     let events = UnfairLockAtomic<[String]>([])
 
     // Create a chain of tasks
-    let task1 = manager.task(key: .init("cancel-chain"), mode: .waitInCurrent) {
+    let task1 = manager.task(key: .init("cancel-chain"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       guard !Task.isCancelled else {
         events.modify { $0.append("task1-cancelled") }
@@ -114,7 +114,7 @@ import Foundation
       events.modify { $0.append("task1-completed") }
     }
 
-    let task2 = manager.task(key: .init("cancel-chain"), mode: .waitInCurrent) {
+    let task2 = manager.task(key: .init("cancel-chain"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       guard !Task.isCancelled else {
         events.modify { $0.append("task2-cancelled") }
@@ -123,7 +123,7 @@ import Foundation
       events.modify { $0.append("task2-completed") }
     }
 
-    let task3 = manager.task(key: .init("cancel-chain"), mode: .waitInCurrent) {
+    let task3 = manager.task(key: .init("cancel-chain"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 100_000_000) // 100ms
       guard !Task.isCancelled else {
         events.modify { $0.append("task3-cancelled") }
@@ -156,21 +156,21 @@ import Foundation
     let completionTimes = UnfairLockAtomic<[String: Date]>([:])
 
     // First task takes longer
-    let task1 = manager.task(key: .init("order-test"), mode: .waitInCurrent) {
+    let task1 = manager.task(key: .init("order-test"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 200_000_000) // 200ms
       events.modify { $0.append("task1") }
       completionTimes.modify { $0["task1"] = Date() }
     }
 
     // Second task is faster but should wait
-    let task2 = manager.task(key: .init("order-test"), mode: .waitInCurrent) {
+    let task2 = manager.task(key: .init("order-test"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 50_000_000) // 50ms
       events.modify { $0.append("task2") }
       completionTimes.modify { $0["task2"] = Date() }
     }
 
     // Third task is also fast but should wait
-    let task3 = manager.task(key: .init("order-test"), mode: .waitInCurrent) {
+    let task3 = manager.task(key: .init("order-test"), mode: .waitForExisting) {
       try await Task.sleep(nanoseconds: 50_000_000) // 50ms
       events.modify { $0.append("task3") }
       completionTimes.modify { $0["task3"] = Date() }
