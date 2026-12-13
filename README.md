@@ -65,11 +65,37 @@ let key = TaskKey.code() // Uses file:line:column
 
 ### Execution Modes
 
-TaskManager offers three execution modes:
+TaskManager provides three built-in modes.
 
-- **`.dropCurrent`** - Cancels any running task with the same key before starting the new one
+- **`.dropCurrent`** - Cancels running and queued work for the key before accepting the new task
 - **`.waitInCurrent`** - Queues the new task to run after existing tasks complete
 - **`.dropIfBusy`** - Discards the new task if the same key already has running or queued work, including while the manager is paused. The submitted operation is never invoked, and awaiting the returned task's `value` throws `CancellationError`.
+
+### Custom Modes
+
+Implement `TaskMode` to decide which submissions to accept. For example, this mode limits the total number of running and queued tasks per key.
+
+```swift
+struct Limit: TaskMode {
+    let count: Int
+
+    func submit(_ context: inout TaskSubmissionContext) {
+        if context.taskCount < count {
+            context.enqueue()
+        } else {
+            context.discard()
+        }
+    }
+}
+
+manager.task(key: "upload", mode: Limit(count: 3)) {
+    try await upload()
+}
+```
+
+The manager calls `submit` synchronously under its lock. Keep it brief and avoid calling back into the manager. The manager applies the recorded actions once when `submit` returns. The last call to `enqueue()` or `discard()` wins, with discard as the default. Calling `cancelCurrent()` independently cancels all existing work for the key and resets the context's count to zero.
+
+Existing calls like `mode: .dropCurrent` still work. Replace `TaskManager.Mode` type annotations with `any TaskMode` and explicit references like `TaskManager.Mode.dropCurrent` with `DropCurrent()`. Switches over the former enum must also account for custom modes.
 
 ### Task Isolation
 
@@ -250,7 +276,7 @@ class UserRepository {
 
     func fetchUser(id: String, forceRefresh: Bool = false) async throws -> User {
         let key = TaskKey(UserOperations.self).combined(id)
-        let mode: TaskManager.Mode = forceRefresh ? .dropCurrent : .waitInCurrent
+        let mode: any TaskMode = forceRefresh ? .dropCurrent : .waitInCurrent
 
         return try await taskManager.task(key: key, mode: mode) {
             // Check cache first
