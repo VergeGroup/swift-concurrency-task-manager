@@ -18,6 +18,23 @@ extension TaskMode where Self == Limit {
 }
 
 @Suite struct TaskModeTests {
+  @Test func concurrentOperationsCanBeCancelledAsAGroup() async {
+    let manager = TaskManager()
+    let release = NonCooperativeGate()
+    let first = manager.task(key: "uploads", mode: .concurrent) { await release.wait() }
+    let second = manager.taskDetached(key: "uploads", mode: .concurrent) { await release.wait() }
+    let other = manager.task(key: "sync", mode: .concurrent) { await release.wait() }
+
+    #expect(manager.count(query: .key("uploads")) == 2)
+    manager.cancel(key: "uploads")
+    #expect(!manager.exists(query: .key("uploads")))
+    await release.open()
+    await expectCancellation(from: first)
+    await expectCancellation(from: second)
+    #expect(!other.isCancelled)
+    await manager.waitForAll()
+  }
+
   @Test func concreteQueryTypesArePreserved() {
     // Infer the mode before checking its type so the expected type cannot
     // influence overload resolution.

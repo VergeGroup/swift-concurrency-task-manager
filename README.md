@@ -67,8 +67,9 @@ let key = TaskKey.code() // Uses file:line:column
 
 ### Execution Modes
 
-TaskManager provides three built-in modes.
+TaskManager provides four built-in modes.
 
+- **`.concurrent`** - Accepts the new task without waiting for or cancelling existing work, even on the same key
 - **`.dropCurrent`** - Cancels running and queued work for the key before accepting the new task
 - **`.waitInCurrent`** - Waits for all earlier operations still registered under the same key
 - **`.dropIfBusy`** - Discards the new task if the same key already has running or queued work. The submitted operation is never invoked, and awaiting the returned task's `value` throws `CancellationError`.
@@ -93,7 +94,7 @@ manager.task(key: "export", mode: .waitInCurrent(query: .label("upload"))) {
 - `.dropCurrent(query:)` cancels matching registrations before starting the new operation. Cancellation is cooperative, so cleanup may overlap with the replacement.
 - `.dropIfBusy(query:)` rejects the new operation if anything matches. The check and registration are atomic.
 
-Every built-in mode stores a query. The shorthand `.dropCurrent` means `.dropCurrent(query: .sameKey)`, and the same default applies to `.waitInCurrent` and `.dropIfBusy`. The manager resolves `.sameKey` on each submission, so you can reuse one mode across keys. For a standalone call such as `manager.cancel(query: .key("photo-1"))`, supply the key explicitly.
+`.concurrent` takes no query. The shorthand `.dropCurrent` means `.dropCurrent(query: .sameKey)`, and the same default applies to `.waitInCurrent` and `.dropIfBusy`. The manager resolves `.sameKey` on each submission, so you can reuse one mode across keys. For a standalone call such as `manager.cancel(query: .key("photo-1"))`, supply the key explicitly.
 
 An explicit query replaces the default `.sameKey` condition. For example, `.dropCurrent(query: .label("search"))` cancels searches across keys. A save with the same key and a different label can continue alongside the new search.
 
@@ -260,20 +261,17 @@ func downloadImage(url: URL, size: ImageSize) {
 
 ### Concurrent Operations
 
-Execute multiple operations concurrently:
+Use `.concurrent` to upload photos independently under one key. A later `.waitInCurrent` waits for the outstanding uploads on that key, regardless of their completion order or results.
 
 ```swift
-// Tasks with different keys run concurrently
-taskManager.task(key: TaskKey("fetch-user"), mode: .dropCurrent) {
-    userData = try await api.fetchUser()
+for photo in photos {
+    taskManager.task(key: "uploads", mode: .concurrent) {
+        try await upload(photo)
+    }
 }
 
-taskManager.task(key: TaskKey("fetch-posts"), mode: .dropCurrent) {
-    posts = try await api.fetchPosts()
-}
-
-taskManager.task(key: TaskKey("fetch-settings"), mode: .dropCurrent) {
-    settings = try await api.fetchSettings()
+taskManager.task(key: "uploads", mode: .waitInCurrent) {
+    try await refreshAlbum()
 }
 ```
 

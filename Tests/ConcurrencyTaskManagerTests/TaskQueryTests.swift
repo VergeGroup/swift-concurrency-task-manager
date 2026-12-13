@@ -60,12 +60,12 @@ private struct ReplaceOtherUploads: TaskMode {
     let secondGate = NonCooperativeGate()
     let started = UnfairLockAtomic(0)
     let finished = UnfairLockAtomic(0)
-    let first = manager.task(key: "shared", mode: .waitInCurrent) {
+    let first = manager.task(key: "shared", mode: .concurrent) {
       started.modify { $0 += 1 }
       await firstGate.wait()
       finished.modify { $0 += 1 }
     }
-    let second = manager.task(key: "shared", mode: .dropIfBusy(query: .label("other"))) {
+    let second = manager.task(key: "shared", mode: .concurrent) {
       started.modify { $0 += 1 }
       await secondGate.wait()
       finished.modify { $0 += 1 }

@@ -75,6 +75,15 @@ public struct TaskSubmissionContext: ~Copyable {
   }
 }
 
+/// Accepts an operation without inspecting or changing existing work.
+public struct Concurrent: TaskMode {
+  public init() {}
+
+  public func submit(_ context: inout TaskSubmissionContext) {
+    context.enqueue()
+  }
+}
+
 public struct DropCurrent<Query: TaskSubmissionQuery>: TaskMode {
   private let query: Query
 
@@ -109,6 +118,15 @@ public struct DropIfBusy<Query: TaskSubmissionQuery>: TaskMode {
       context.enqueue()
     }
   }
+}
+
+extension TaskMode where Self == Concurrent {
+  /// Allows the operation to run alongside earlier work, even on the same key.
+  ///
+  /// Use this to group independent uploads under one key for cancellation.
+  /// A later `.waitInCurrent` on that key waits for all outstanding uploads.
+  /// The order in which concurrent operations start or finish is unspecified.
+  public static var concurrent: Self { .init() }
 }
 
 extension TaskMode where Self == DropCurrent<SameKeyQuery> {
