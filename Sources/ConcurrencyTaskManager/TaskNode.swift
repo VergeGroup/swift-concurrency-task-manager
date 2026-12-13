@@ -12,7 +12,7 @@ final class TaskNode: Sendable {
     var invalidated = false
   }
 
-  let metadata: TaskMetadata
+  let key: TaskKey
   let id: UUID
   let completion = TaskCompletion()
   private let onInvalidation: @Sendable () -> Void
@@ -24,7 +24,7 @@ final class TaskNode: Sendable {
     onInvalidation: @escaping @Sendable () -> Void = {},
     @_inheritActorContext taskFactory: @escaping @Sendable @isolated(any) (TaskNode) async -> Void
   ) {
-    self.metadata = TaskMetadata(key: key)
+    self.key = key
     self.id = id
     self.onInvalidation = onInvalidation
     self.state = OSAllocatedUnfairLock(initialState: State(factory: taskFactory))

@@ -1,8 +1,3 @@
-/// Immutable properties of an operation visible to a query.
-public struct TaskMetadata: Sendable {
-  public let key: TaskKey
-}
-
 /// A query that can use the key of the operation being submitted.
 public protocol TaskSubmissionQuery: Sendable {
   associatedtype Resolved: TaskQuery
@@ -14,7 +9,7 @@ public protocol TaskSubmissionQuery: Sendable {
 /// Matches registered work, including operations waiting for dependencies.
 /// Called synchronously under the manager lock. Keep predicates pure and do not reenter the manager.
 public protocol TaskQuery: TaskSubmissionQuery where Resolved == Self {
-  func matches(_ task: TaskMetadata) -> Bool
+  func matches(_ key: TaskKey) -> Bool
 }
 
 extension TaskQuery {
@@ -32,16 +27,25 @@ public struct AnyTaskQuery: TaskQuery {
   private let base: any TaskQuery
 
   public init(_ query: any TaskQuery) { base = query }
-  public func matches(_ task: TaskMetadata) -> Bool { base.matches(task) }
+  public func matches(_ key: TaskKey) -> Bool { base.matches(key) }
 }
 
 public struct TaskKeyQuery: TaskQuery {
   let key: TaskKey
-  public func matches(_ task: TaskMetadata) -> Bool { task.key == key }
+  public func matches(_ candidate: TaskKey) -> Bool { candidate == key }
+}
+
+/// Matches a key when any of its stored values of type `Value` satisfies the predicate.
+public struct MatchingTaskQuery<Value>: TaskQuery {
+  fileprivate let predicate: @Sendable (Value) -> Bool
+
+  public func matches(_ key: TaskKey) -> Bool {
+    key.contains(Value.self, where: predicate)
+  }
 }
 
 public struct AllTasksQuery: TaskQuery {
-  public func matches(_ task: TaskMetadata) -> Bool { true }
+  public func matches(_ key: TaskKey) -> Bool { true }
 }
 
 extension TaskSubmissionQuery where Self == SameKeyQuery {
@@ -54,6 +58,28 @@ extension TaskSubmissionQuery where Self == TaskKeyQuery {
   public static func key(_ key: TaskKey) -> Self { .init(key: key) }
 }
 
+extension TaskSubmissionQuery {
+  /// Selects tasks whose key contains a value that casts to `Value` and passes `predicate`.
+  ///
+  /// For example, `.matching(Upload.self) { $0.userID == userID }` can select uploads
+  /// across albums. Combined keys match once, as soon as any value passes. Type-only
+  /// markers are skipped. The predicate runs under the manager lock and must not reenter it.
+  public static func matching<Value>(
+    _ type: Value.Type, where predicate: @escaping @Sendable (Value) -> Bool
+  ) -> MatchingTaskQuery<Value> where Self == MatchingTaskQuery<Value> {
+    .init(predicate: predicate)
+  }
+}
+
 extension TaskSubmissionQuery where Self == AllTasksQuery {
   public static var all: Self { .init() }
+}
+
+// Keep existing custom queries using matches(_ task: TaskMetadata) and task.key working.
+@available(*, deprecated, renamed: "TaskKey")
+public typealias TaskMetadata = TaskKey
+
+extension TaskKey {
+  @available(*, deprecated, message: "TaskQuery.matches(_:) now receives the TaskKey directly.")
+  public var key: TaskKey { self }
 }

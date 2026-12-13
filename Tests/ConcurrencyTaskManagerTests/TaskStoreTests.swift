@@ -6,7 +6,7 @@ import Testing
     struct CountingQuery: TaskQuery {
       let visits = UnfairLockAtomic(0)
 
-      func matches(_ task: TaskMetadata) -> Bool {
+      func matches(_ key: TaskKey) -> Bool {
         visits.modify { $0 += 1 }
         return true
       }

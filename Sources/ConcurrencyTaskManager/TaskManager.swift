@@ -70,6 +70,22 @@ public struct TaskKey: Hashable, Sendable, ExpressibleByStringLiteral {
     return new
   }
 
+  /// Tests the stored values, skipping type-only markers such as `TaskKey(UploadKey.self)`.
+  func contains<Value>(_ type: Value.Type, where predicate: (Value) -> Bool) -> Bool {
+    nodes.contains { node in
+      let value: Value? = switch node {
+      case .int(let value): value as? Value
+      case .int64(let value): value as? Value
+      case .string(let value): value as? Value
+      case .boolean(let value): value as? Value
+      case .anyHashable(let value): value.base as? Value
+      case .type: nil
+      }
+      guard let value else { return false }
+      return predicate(value)
+    }
+  }
+
   /// Creates a fresh key for work that should start its own group.
   public static func distinct() -> Self {
     .init(UUID().uuidString)

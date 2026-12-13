@@ -56,7 +56,7 @@ let key = TaskKey(UserOperations.self)
 let key: TaskKey = "user-fetch"
 
 // Dynamic keys with combined values
-let key = TaskKey(UserOperations.self).combined(userID)
+let key = TaskKey(UserOperations.self).combined(TaskKey(userID))
 
 // Unique keys for one-off operations
 let key = TaskKey.distinct()
@@ -108,14 +108,52 @@ manager.cancel(query: .key("uploads"))
 
 Queries include running and waiting registrations. When the manager cancels an operation, it leaves the query results immediately. `waitForAll()` also waits for any cancelled operations still finishing. Use `.all` to select every registration.
 
-For a custom predicate, conform to `TaskQuery`. The manager evaluates `matches` under its lock. Keep it fast, avoid side effects and do not call back into the manager.
+### Matching values in a key
+
+Store a `Hashable & Sendable` value in a key and use `.matching` to select tasks by its properties.
+
+```swift
+struct Upload: Hashable, Sendable {
+    let userID: Int
+    let albumID: Int
+}
+
+let upload = Upload(userID: 1, albumID: 10)
+manager.task(key: TaskKey(upload).combined("photos"), mode: .concurrent) {
+    try await uploadPhoto()
+}
+
+manager.task(key: "export", mode: .waitForExisting(query: .matching(Upload.self) {
+    $0.albumID == 10
+})) {
+    try await exportAlbum()
+}
+
+manager.cancel(query: .matching(Upload.self) { $0.userID == 1 })
+```
+
+`.key` looks up the entire key by equality. `.matching` scans registrations and checks each stored value that casts to the requested type. A combined key matches once if any value passes. Type-only markers such as `TaskKey(UserOperations.self)` are skipped. Predicates run under the manager lock. Keep them fast, avoid side effects and do not call back into the manager.
+
+Define shorthand in your app by extending `TaskSubmissionQuery`. The same shorthand works in manager calls and modes.
+
+```swift
+extension TaskSubmissionQuery where Self == MatchingTaskQuery<Upload> {
+    static func uploads(userID: Int) -> Self {
+        .matching(Upload.self) { $0.userID == userID }
+    }
+}
+
+manager.cancel(query: .uploads(userID: 1))
+```
+
+For a condition on the entire key, conform to `TaskQuery`. The predicate now receives the `TaskKey` directly. When migrating from `matches(_ task: TaskMetadata)`, replace `task.key` with `key`.
 
 ```swift
 struct MatchingKeys: TaskQuery {
     let keys: Set<TaskKey>
 
-    func matches(_ task: TaskMetadata) -> Bool {
-        keys.contains(task.key)
+    func matches(_ key: TaskKey) -> Bool {
+        keys.contains(key)
     }
 }
 
@@ -254,7 +292,7 @@ Create sophisticated task isolation strategies:
 ```swift
 // Isolate tasks per user
 func updateUserStatus(userID: String, isFavorite: Bool) {
-    let key = TaskKey(UserOperations.self).combined(userID)
+    let key = TaskKey(UserOperations.self).combined(TaskKey(userID))
 
     taskManager.task(key: key, mode: .cancelExisting) {
         try await api.updateUserStatus(userID, favorite: isFavorite)
@@ -264,8 +302,8 @@ func updateUserStatus(userID: String, isFavorite: Bool) {
 // Isolate tasks per resource and operation
 func downloadImage(url: URL, size: ImageSize) {
     let key = TaskKey("image-download")
-        .combined(url.absoluteString)
-        .combined(size.rawValue)
+        .combined(TaskKey(url.absoluteString))
+        .combined(TaskKey(size.rawValue))
 
     taskManager.task(key: key, mode: .waitForExisting) {
         try await imageLoader.download(url, size: size)
@@ -317,7 +355,7 @@ class UserRepository {
     private let taskManager = TaskManager()
 
     func fetchUser(id: String, forceRefresh: Bool = false) async throws -> User {
-        let key = TaskKey(UserOperations.self).combined(id)
+        let key = TaskKey(UserOperations.self).combined(TaskKey(id))
         let mode: any TaskMode = forceRefresh ? .cancelExisting : .waitForExisting
 
         return try await taskManager.task(key: key, mode: mode) {
@@ -346,7 +384,7 @@ class ProductListViewModel {
 
     func loadProducts(category: String? = nil) {
         taskManager.task(
-            key: TaskKey("load-products").combined(category ?? "all"),
+            key: TaskKey("load-products").combined(TaskKey(category ?? "all")),
             mode: .cancelExisting
         ) {
             await MainActor.run { self.isLoading = true }
