@@ -195,7 +195,7 @@ import Testing
 
 /// Gives tests a point after a waiter has entered the API and suspended.
 @available(macOS 15, iOS 18, tvOS 18, watchOS 11, *)
-private final class WaiterExecutor: TaskExecutor {
+final class WaiterExecutor: TaskExecutor {
 
   private let queue = DispatchQueue(label: "WaitForAllTests.waiter")
 

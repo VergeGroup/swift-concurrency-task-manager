@@ -1,4 +1,3 @@
-import DequeModule
 import Foundation
 import os.lock
 
@@ -7,7 +6,11 @@ public protocol TaskKeyType {
 }
 
 /**
- 
+ A shared key that groups tasks for queries and execution ordering within a manager.
+
+ Multiple tasks can share a key. With `.waitInCurrent`, they run in submission order.
+ Use the returned task handle to cancel one operation or `cancel(key:)` to cancel the group.
+
  ```swift
  enum MyRequestTask: TaskKeyType {}
  let key = TaskKey(MyRequestTask.self)
@@ -67,7 +70,7 @@ public struct TaskKey: Hashable, Sendable, ExpressibleByStringLiteral {
     return new
   }
 
-  /// Make with a new unique identifier
+  /// Creates a fresh key for work that should start its own group.
   public static func distinct() -> Self {
     .init(UUID().uuidString)
   }
@@ -85,7 +88,7 @@ public struct TaskKey: Hashable, Sendable, ExpressibleByStringLiteral {
 
 /**
  A class that manages tasks by specified keys.
- Each key has its own queue. The mode decides how to handle a submission for an occupied key.
+ A mode can query existing operations, cancel them, or wait for their completion.
  */
 public final class TaskManager: Sendable {
 
@@ -97,38 +100,27 @@ public final class TaskManager: Sendable {
   }
 
   private struct State: Sendable {
-    
-    var isRunning: Bool = true
-    
-    var queues: [TaskKey: Deque<TaskNode>] = [:]
-    
-    var unfinishedNodes: [UUID: TaskNode] = [:]
-
-    // Return the queue so captured values can deinitialize outside the manager lock.
-    mutating func removeQueue(for key: TaskKey) -> Deque<TaskNode>? {
-      guard let queue = queues.removeValue(forKey: key) else { return nil }
-      for node in queue {
-        if node.invalidate() {
-          unfinishedNodes.removeValue(forKey: node.id)
-        }
-      }
-      return queue
-    }
+    var store = TaskStore()
+    var pause: TaskCompletion?
   }
 
   private let state: OSAllocatedUnfairLock<State>
 
+  private var pause: TaskCompletion? { state.withLock { $0.pause } }
+
+  /// Pausing prevents new operations from starting. Running operations continue.
   public var isRunning: Bool {
-    get {
-      state.withLock { $0.isRunning }
-    }
+    get { pause == nil }
     set {
-      state.withLock { state in
-        state.isRunning = newValue
+      let resumed = state.withLock { state -> TaskCompletion? in
         if newValue {
-          self.resume(state: &state)
+          defer { state.pause = nil }
+          return state.pause
         }
+        if state.pause == nil { state.pause = TaskCompletion() }
+        return nil
       }
+      resumed?.finish()
     }
   }
 
@@ -148,17 +140,25 @@ public final class TaskManager: Sendable {
   }
 
   deinit {
+    // No one can open a paused manager's gate once it has been released.
+    if !isRunning { cancelAll() }
   }
 
   // MARK: Public
 
   public let configuration: Configuration
 
-  /**
-   Returns a Boolean value that indicates whether the task for given key is currently running.
-   */
+  /// Includes running, waiting, and paused work.
   public func isRunning(for key: TaskKey) -> Bool {
-    return state.withLock { $0.queues[key] != nil }
+    exists(query: .key(key))
+  }
+
+  public func exists(query: some TaskQuery) -> Bool {
+    state.withLock { $0.store.exists(query) }
+  }
+
+  public func count(query: some TaskQuery) -> Int {
+    state.withLock { $0.store.count(query) }
   }
 
   /// Waits for the unfinished operations registered when this call takes its snapshot.
@@ -173,28 +173,23 @@ public final class TaskManager: Sendable {
   /// Call from outside this manager's operations to avoid waiting for the calling
   /// operation itself. The caller controls admission and resumption of paused work.
   public func waitForAll() async {
-    
-    let unfinishedNodes = state.withLock { 
-      $0.unfinishedNodes.values
-    }
-    
-    for node in unfinishedNodes {
-      await node.waitForCompletion()
+    let signals = state.withLock { $0.store.unfinished }
+    for signal in signals {
+      await signal.wait()
     }
   }
-  
+
   /// Registers an asynchronous operation
   ///
   /// Checks cancellation before invoking the operation. Once started, the operation
   /// must cooperate with cancellation across its own suspension points.
-  /// Task's Error may be ``CancellationError``
   /// - Parameters:
-  ///   - label: String value for debugging
-  ///   - key: ``TaskKey`` value takes associated operations. It creates queues for each key.
-  ///   - mode: How to handle a submission when the key has running or queued work.
-  ///   - priority:
-  ///   - action:
-  /// - Returns: An Task to track the operation's completion.
+  ///   - label: Label for queries and debugging
+  ///   - key: Shared key for ordering and querying related tasks.
+  ///   - mode: How to handle existing work and the new submission.
+  ///   - priority: Priority of the worker that waits and invokes the operation.
+  ///   - operation: Work to perform after all selected dependencies finish.
+  /// - Returns: A handle that cancels only this registration when cancelled.
   @discardableResult
   public func task<Return>(
     label: String = "",
@@ -207,13 +202,20 @@ public final class TaskManager: Sendable {
     let extendedContinuation: AutoReleaseContinuationBox<Return> = .init(nil)
     let continuationRegistration = TaskResultContinuationRegistration(box: extendedContinuation)
 
-    let referenceTask = Task { [continuationRegistration] in
-      return try await withUnsafeThrowingContinuation { continuation in
-        continuationRegistration.setContinuation(continuation)
+    let id = UUID()
+    let referenceTask = Task { [weak self, continuationRegistration] in
+      try await withTaskCancellationHandler {
+        try await withUnsafeThrowingContinuation { continuation in
+          continuationRegistration.setContinuation(continuation)
+        }
+      } onCancel: { [weak self] in
+        self?.cancel(key: key, id: id)
       }
     }
 
     let newNode = TaskNode(
+      id: id,
+      key: key,
       label: label,
       onInvalidation: {
         referenceTask.cancel()
@@ -224,15 +226,16 @@ public final class TaskManager: Sendable {
       await withTaskCancellationHandler {
         let result: Result<Return, Error>
         do {
+          guard !referenceTask.isCancelled else { throw CancellationError() }
           result = .success(try await node.performOperation(operation, isolation: operation.isolation))
         } catch {
           result = .failure(error)
         }
 
-        // Release the queue slot before a caller can submit again after awaiting value.
-        self?.operationDidFinish(key: key, completedNode: node)
+        // Remove only this registration, even if its key has already been reused.
+        self?.state.withLock { $0.store.finish(node) }
 
-        if Task.isCancelled {
+        if Task.isCancelled || node.isInvalidated || referenceTask.isCancelled {
           extendedContinuation.resume(throwing: CancellationError())
         } else {
           extendedContinuation.resume(with: result)
@@ -243,28 +246,22 @@ public final class TaskManager: Sendable {
       }
     }
 
-    let removedQueue = state.withLock { state -> Deque<TaskNode>? in
-      var context = TaskSubmissionContext(taskCount: state.queues[key]?.count ?? 0)
-      mode.submit(&context)
-
-      let removedQueue = context.cancelsCurrent ? state.removeQueue(for: key) : nil
-      guard context.shouldEnqueue else {
-        newNode.invalidate()
-        return removedQueue
+    let actions = state.withLock { state in
+      let submission = TaskSubmissionContext.resolve(key: key, mode: mode, store: state.store)
+      var actions = state.store.cancel(submission.cancellations.values)
+      if submission.shouldEnqueue {
+        newNode.setDependencies(Array(submission.dependencies.values))
+        state.store.insert(newNode)
+      } else if let discard = newNode.prepareInvalidation() {
+        actions.append(discard)
       }
-
-      state.unfinishedNodes[newNode.id] = newNode
-      state.queues[key, default: []].append(newNode)
-      if state.isRunning, state.queues[key]?.count == 1 {
-        newNode.activate()
-      }
-      return removedQueue
+      return actions
     }
-    // Removed and discarded operations may release their captures outside the lock.
-    withExtendedLifetime((removedQueue, newNode)) {}
-
+    // Cancellation handlers may reenter the manager. Notify them before starting
+    // the replacement, which may itself have been cancelled in the meantime.
+    for action in actions { action.notify() }
+    newNode.activate(priority: priority) { [weak self] in self?.pause }
     return referenceTask
-    
   }
 
   public func taskDetached<Return>(
@@ -277,51 +274,28 @@ public final class TaskManager: Sendable {
     task(label: label, key: key, mode: mode, priority: priority, action)
   }
 
-  /**
-   Cancels tasks for the specified key.
-   */
+  private func cancel(key: TaskKey, id: UUID) {
+    let action = state.withLock { $0.store.cancel(key: key, id: id) }
+    action?.notify()
+  }
+
+  /// Cancels the operations that match at the time of this call.
+  public func cancel(query: some TaskQuery) {
+    let actions = state.withLock { state in
+      let matches = state.store.matching(query)
+      return state.store.cancel(matches)
+    }
+    for action in actions { action.notify() }
+  }
+
+  /// Cancels all registered operations sharing this key, including waiting and paused work.
   public func cancel(key: TaskKey) {
-    let removedQueue = state.withLock {
-      $0.removeQueue(for: key) 
-    }
-    withExtendedLifetime(removedQueue) {}
+    cancel(query: .key(key))
   }
 
-  /**
-   Cancells all tasks managed in this manager.
-   */
   public func cancelAll() {
-    let removedQueues = state.withLock { state in
-      state.queues.keys.compactMap {
-        state.removeQueue(for: $0) 
-      }
-    }
-    withExtendedLifetime(removedQueues) {}
+    cancel(query: .all)
   }
-
-  private func operationDidFinish(key: TaskKey, completedNode: TaskNode) {
-    state.withLock { state in
-      state.unfinishedNodes.removeValue(forKey: completedNode.id)
-      guard state.queues[key]?.first == completedNode else { return }
-      _ = state.queues[key]?.popFirst()
-      if let nextNode = state.queues[key]?.first {
-        if state.isRunning {
-          nextNode.activate()
-        }
-      } else {
-        state.queues.removeValue(forKey: key)
-      }
-
-      Log.debug(.taskManager, "completed \(completedNode)")
-    }
-  }
-
-  private func resume(state: inout State) {
-    for queue in state.queues.values {
-      queue.first?.activate()
-    }
-  }
-
 }
 
 /// Keeps a completion box alive only until a caller-facing task registers its continuation.

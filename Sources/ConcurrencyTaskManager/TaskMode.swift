@@ -1,61 +1,112 @@
-/// Decides how to handle a submission for one key.
+import Foundation
+
+/// Decides how to handle a submission.
 public protocol TaskMode: Sendable {
   /// Called synchronously under the manager lock. Do not block or call back into the manager.
   func submit(_ context: inout TaskSubmissionContext)
 }
 
-/// Records a mode's decisions for the manager to apply once after `submit` returns.
+struct Submission {
+  var cancellations: [UUID: TaskNode] = [:]
+  var dependencies: [UUID: TaskCompletion] = [:]
+  var shouldEnqueue = false
+}
+
+/// A snapshot of earlier registrations and the actions requested for this submission.
 public struct TaskSubmissionContext: ~Copyable {
-  /// Number of running and queued tasks for this key, including paused work.
-  public private(set) var taskCount: Int
-  public var isBusy: Bool { taskCount > 0 }
+  public let key: TaskKey
+  public var sameKey: TaskKeyQuery { .key(key) }
+  public var taskCount: Int { count(query: sameKey) }
+  public var isBusy: Bool { exists(query: sameKey) }
 
-  private(set) var cancelsCurrent = false
-  private(set) var shouldEnqueue = false
+  private let store: TaskStore
+  private var submission = Submission()
 
-  init(taskCount: Int) {
-    self.taskCount = taskCount
+  private init(key: TaskKey, store: TaskStore) {
+    self.key = key
+    self.store = store
   }
 
-  /// Cancels all existing work for this key, leaving the new submission unaffected.
+  // End the snapshot's lifetime before mutating the store to avoid copy-on-write on every insert.
+  static func resolve(key: TaskKey, mode: some TaskMode, store: TaskStore) -> Submission {
+    var context = TaskSubmissionContext(key: key, store: store)
+    mode.submit(&context)
+    if context.submission.shouldEnqueue {
+      // Reuse of a key is serial even for custom modes that only call enqueue().
+      context.waitFor(query: context.sameKey)
+    }
+    return context.submission
+  }
+
+  public func exists(query: some TaskQuery) -> Bool {
+    store.exists(query, excluding: submission.cancellations)
+  }
+
+  public func count(query: some TaskQuery) -> Int {
+    store.count(query, excluding: submission.cancellations)
+  }
+
+  /// Wait for the current matches to finish, irrespective of their results.
+  /// Later registrations do not extend this wait.
+  public mutating func waitFor(query: some TaskQuery) {
+    for node in store.dependencies(for: query, excluding: submission.cancellations) {
+      submission.dependencies[node.id] = node.completion
+    }
+  }
+
+  /// Cancel the matches. Subsequent queries in this submission exclude them.
+  public mutating func cancel(query: some TaskQuery) {
+    for node in store.matching(query, excluding: submission.cancellations) {
+      submission.cancellations[node.id] = node
+    }
+  }
+
   public mutating func cancelCurrent() {
-    cancelsCurrent = true
-    taskCount = 0
+    cancel(query: sameKey)
   }
 
-  /// Accepts the new operation once. The last call to `enqueue()` or `discard()` wins.
+  /// Accept the new operation. The last call to enqueue or discard wins.
   public mutating func enqueue() {
-    shouldEnqueue = true
+    submission.shouldEnqueue = true
   }
 
-  /// Rejects the new operation with `CancellationError`. This is the default.
+  /// Reject the operation with CancellationError. This is the default.
   public mutating func discard() {
-    shouldEnqueue = false
+    submission.shouldEnqueue = false
   }
 }
 
 public struct DropCurrent: TaskMode {
-  public init() {}
+  private let query: (any TaskQuery)?
+  public init() { query = nil }
+  public init(query: some TaskQuery) { self.query = query }
 
   public func submit(_ context: inout TaskSubmissionContext) {
-    context.cancelCurrent()
+    let target: any TaskQuery = query ?? context.sameKey
+    context.cancel(query: target)
     context.enqueue()
   }
 }
 
 public struct WaitInCurrent: TaskMode {
-  public init() {}
+  private let query: (any TaskQuery)?
+  public init() { query = nil }
+  public init(query: some TaskQuery) { self.query = query }
 
   public func submit(_ context: inout TaskSubmissionContext) {
+    if let query { context.waitFor(query: query) }
     context.enqueue()
   }
 }
 
 public struct DropIfBusy: TaskMode {
-  public init() {}
+  private let query: (any TaskQuery)?
+  public init() { query = nil }
+  public init(query: some TaskQuery) { self.query = query }
 
   public func submit(_ context: inout TaskSubmissionContext) {
-    if context.isBusy {
+    let target: any TaskQuery = query ?? context.sameKey
+    if context.exists(query: target) {
       context.discard()
     } else {
       context.enqueue()
@@ -64,16 +115,16 @@ public struct DropIfBusy: TaskMode {
 }
 
 extension TaskMode where Self == DropCurrent {
-  /// Cancels running and queued work for the key before accepting the new task.
   public static var dropCurrent: Self { .init() }
+  public static func dropCurrent(query: some TaskQuery) -> Self { .init(query: query) }
 }
 
 extension TaskMode where Self == WaitInCurrent {
-  /// Queues the new task after existing work for the key.
   public static var waitInCurrent: Self { .init() }
+  public static func waitInCurrent(query: some TaskQuery) -> Self { .init(query: query) }
 }
 
 extension TaskMode where Self == DropIfBusy {
-  /// Rejects the new task with `CancellationError` if the key is occupied.
   public static var dropIfBusy: Self { .init() }
+  public static func dropIfBusy(query: some TaskQuery) -> Self { .init(query: query) }
 }
