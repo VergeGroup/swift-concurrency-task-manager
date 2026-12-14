@@ -3,7 +3,7 @@
 > Elegant task orchestration for Swift apps - Control concurrent operations with precision
 
 [![Swift](https://img.shields.io/badge/Swift-6.0-orange.svg)](https://swift.org)
-[![Platform](https://img.shields.io/badge/platform-iOS%2014%2B%20%7C%20macOS%2011%2B%20%7C%20tvOS%2016%2B%20%7C%20watchOS%2010%2B-lightgrey.svg)](https://swift.org)
+[![Platform](https://img.shields.io/badge/platform-iOS%2016%2B%20%7C%20macOS%2013%2B%20%7C%20tvOS%2016%2B%20%7C%20watchOS%2010%2B-lightgrey.svg)](https://swift.org)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
 
 ## Introduction
@@ -24,7 +24,7 @@ Add TaskManager to your `Package.swift`:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/muukii/swift-concurrency-task-manager.git", from: "1.0.0")
+    .package(url: "https://github.com/VergeGroup/swift-concurrency-task-manager.git", from: "4.0.0")
 ]
 ```
 
@@ -36,34 +36,33 @@ Or add it through Xcode:
 ## 📋 Requirements
 
 - Swift 6.0+
-- iOS 14.0+ / macOS 11.0+ / tvOS 16.0+ / watchOS 10.0+
-- Xcode 15.0+
+- iOS 16.0+ / macOS 13.0+ / tvOS 16.0+ / watchOS 10.0+
 
 ## 🎓 Core Concepts
 
 ### TaskKey
 
-A `TaskKey` groups related tasks for queries within a manager. The mode controls execution order. Tasks sharing a key can run concurrently, or you can use `.waitForExisting` to run them in submission order.
+A `TaskKey` holds one value and groups related tasks within a manager. Tasks sharing a key can run concurrently, or you can use `.waitForExisting` to run them in submission order.
+
+**Upgrading from 3.x?** Version 4 removes `combined(_:)`. Use a struct or enum to represent a key with several fields. See the [4.0.0 migration guide](RELEASE_NOTES.md).
 
 For example, if three saves share the key `"document"` and all three are still registered, `manager.count(query: .key("document"))` returns 3. Calling `manager.cancel(key: "document")` cancels all three. To cancel just one save, call `cancel()` on its returned task handle.
 
 ```swift
-// Type-based keys for strong typing
+let refresh: TaskKey = "refresh"
+
+struct UserFetch: Hashable, Sendable {
+    let userID: Int
+}
+let fetch = TaskKey(UserFetch(userID: 42))
+
 enum UserOperations: TaskKeyType {}
-let key = TaskKey(UserOperations.self)
-
-// String-based keys for simplicity
-let key: TaskKey = "user-fetch"
-
-// Dynamic keys with combined values
-let key = TaskKey(UserOperations.self).combined(userID)
-
-// Unique keys for one-off operations
-let key = TaskKey.distinct()
-
-// Code location-based keys
-let key = TaskKey.code() // Uses file:line:column
+let allUsers = TaskKey(UserOperations.self)
+let oneOff = TaskKey.distinct()
+let sourceLocation = TaskKey.code()
 ```
+
+A string literal and the same `String` passed through a generic helper or an existential share one key. For other values, both the type and the value determine equality. For example, `TaskKey(1)` and `TaskKey(Int64(1))` are different keys.
 
 ### Execution Modes
 
@@ -108,14 +107,52 @@ manager.cancel(query: .key("uploads"))
 
 Queries include running and waiting registrations. When the manager cancels an operation, it leaves the query results immediately. `waitForAll()` also waits for any cancelled operations still finishing. Use `.all` to select every registration.
 
-For a custom predicate, conform to `TaskQuery`. The manager evaluates `matches` under its lock. Keep it fast, avoid side effects and do not call back into the manager.
+### Matching a typed key
+
+Store a `Hashable & Sendable` value in a key and use `.matching` to select tasks by its properties.
+
+```swift
+struct Upload: Hashable, Sendable {
+    let userID: Int
+    let albumID: Int
+}
+
+let upload = Upload(userID: 1, albumID: 10)
+manager.task(key: TaskKey(upload), mode: .concurrent) {
+    try await uploadPhoto()
+}
+
+manager.task(key: "export", mode: .waitForExisting(query: .matching(Upload.self) {
+    $0.albumID == 10
+})) {
+    try await exportAlbum()
+}
+
+manager.cancel(query: .matching(Upload.self) { $0.userID == 1 })
+```
+
+`.key` uses an indexed lookup by equality. `.matching` scans registrations and applies the predicate to each key value that casts to the requested type. It never searches individual fields. For example, `.matching(Int.self)` skips an `Upload` even though its IDs are integers. Type markers, `.distinct()` and `.code()` are also skipped. Predicates run under the manager lock. Keep them fast, avoid side effects and do not call back into the manager.
+
+Define shorthand in your app by extending `TaskSubmissionQuery`. The same shorthand works in manager calls and modes.
+
+```swift
+extension TaskSubmissionQuery where Self == MatchingTaskQuery<Upload> {
+    static func uploads(userID: Int) -> Self {
+        .matching(Upload.self) { $0.userID == userID }
+    }
+}
+
+manager.cancel(query: .uploads(userID: 1))
+```
+
+For a condition on the entire key, conform to `TaskQuery`. The predicate now receives the `TaskKey` directly. When migrating from `matches(_ task: TaskMetadata)`, replace `task.key` with `key`.
 
 ```swift
 struct MatchingKeys: TaskQuery {
     let keys: Set<TaskKey>
 
-    func matches(_ task: TaskMetadata) -> Bool {
-        keys.contains(task.key)
+    func matches(_ key: TaskKey) -> Bool {
+        keys.contains(key)
     }
 }
 
@@ -249,12 +286,17 @@ struct UserProfileView: View {
 
 ### Dynamic Task Keys
 
-Create sophisticated task isolation strategies:
+Use domain types to distinguish operations that take the same argument types.
 
 ```swift
-// Isolate tasks per user
+// ImageSize must also conform to Hashable and Sendable.
+enum Request: Hashable, Sendable {
+    case updateStatus(userID: String)
+    case downloadImage(url: URL, size: ImageSize)
+}
+
 func updateUserStatus(userID: String, isFavorite: Bool) {
-    let key = TaskKey(UserOperations.self).combined(userID)
+    let key = TaskKey(Request.updateStatus(userID: userID))
 
     taskManager.task(key: key, mode: .cancelExisting) {
         try await api.updateUserStatus(userID, favorite: isFavorite)
@@ -263,9 +305,7 @@ func updateUserStatus(userID: String, isFavorite: Bool) {
 
 // Isolate tasks per resource and operation
 func downloadImage(url: URL, size: ImageSize) {
-    let key = TaskKey("image-download")
-        .combined(url.absoluteString)
-        .combined(size.rawValue)
+    let key = TaskKey(Request.downloadImage(url: url, size: size))
 
     taskManager.task(key: key, mode: .waitForExisting) {
         try await imageLoader.download(url, size: size)
@@ -314,10 +354,14 @@ do {
 
 ```swift
 class UserRepository {
+    private struct Fetch: Hashable, Sendable {
+        let id: String
+    }
+
     private let taskManager = TaskManager()
 
     func fetchUser(id: String, forceRefresh: Bool = false) async throws -> User {
-        let key = TaskKey(UserOperations.self).combined(id)
+        let key = TaskKey(Fetch(id: id))
         let mode: any TaskMode = forceRefresh ? .cancelExisting : .waitForExisting
 
         return try await taskManager.task(key: key, mode: mode) {
@@ -340,13 +384,17 @@ class UserRepository {
 ```swift
 @Observable
 class ProductListViewModel {
+    private struct LoadProducts: Hashable, Sendable {
+        let category: String?
+    }
+
     private let taskManager = TaskManager()
     var products: [Product] = []
     var isLoading = false
 
     func loadProducts(category: String? = nil) {
         taskManager.task(
-            key: TaskKey("load-products").combined(category ?? "all"),
+            key: TaskKey(LoadProducts(category: category)),
             mode: .cancelExisting
         ) {
             await MainActor.run { self.isLoading = true }
@@ -384,14 +432,12 @@ Groups related tasks for queries.
 
 #### Initialization
 
-- `init(_:TaskKeyType)` - Create from a type
-- `init(_:String)` - Create from a string
-- `init(_:Int)` - Create from an integer
-- `init(_:Hashable & Sendable)` - Create from any hashable value
+- `init<Key: TaskKeyType>(_: Key.Type)` - Create from a marker type
+- `init(_: String)` - Store a string directly
+- `init<Value: Hashable & Sendable>(_: Value)` - Create from a single value
 
 #### Methods
 
-- `combined(_:)` - Combine with another key
 - `static func distinct()` - Create a unique key
 - `static func code()` - Create a key from source location
 

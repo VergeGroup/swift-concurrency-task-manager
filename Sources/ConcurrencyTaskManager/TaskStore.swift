@@ -65,7 +65,7 @@ struct TaskStore: Sendable {
       }
     }
     return groups.lazy.flatMap { $0.nodes.values }.filter {
-      cancelled[$0.id] == nil && query.matches($0.metadata)
+      cancelled[$0.id] == nil && query.matches($0.key)
     }
   }
 
@@ -85,7 +85,7 @@ struct TaskStore: Sendable {
 
   mutating func insert(_ node: TaskNode, dependencies: [UUID: TaskCompletion]) {
     node.setDependencies(Array(dependencies.values))
-    registrations[node.metadata.key, default: Registrations()].insert(node, dependencies: dependencies)
+    registrations[node.key, default: Registrations()].insert(node, dependencies: dependencies)
   }
 
   private mutating func remove(key: TaskKey, id: UUID) -> TaskNode? {
@@ -105,11 +105,11 @@ struct TaskStore: Sendable {
   }
 
   mutating func cancel(_ nodes: some Sequence<TaskNode>) -> [TaskNode.Invalidation] {
-    nodes.compactMap { cancel(key: $0.metadata.key, id: $0.id) }
+    nodes.compactMap { cancel(key: $0.key, id: $0.id) }
   }
 
   mutating func finish(_ node: TaskNode) {
     finishing.removeValue(forKey: node.id)
-    _ = remove(key: node.metadata.key, id: node.id)
+    _ = remove(key: node.key, id: node.id)
   }
 }

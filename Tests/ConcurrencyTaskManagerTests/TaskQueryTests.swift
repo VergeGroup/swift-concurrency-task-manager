@@ -4,8 +4,8 @@ import Testing
 private struct MatchingKeys: TaskQuery {
   let keys: Set<TaskKey>
 
-  func matches(_ task: TaskMetadata) -> Bool {
-    keys.contains(task.key)
+  func matches(_ key: TaskKey) -> Bool {
+    keys.contains(key)
   }
 }
 
