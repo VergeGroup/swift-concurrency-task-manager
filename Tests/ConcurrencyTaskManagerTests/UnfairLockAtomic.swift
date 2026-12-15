@@ -1,31 +1,4 @@
-import os.atomic
-
-public final class UnfairLock: @unchecked Sendable {
-  private let _lock: os_unfair_lock_t
-
-  public init() {
-    _lock = .allocate(capacity: 1)
-    _lock.initialize(to: os_unfair_lock())
-  }
-
-  public func lock() {
-    os_unfair_lock_lock(_lock)
-  }
-
-  public func unlock() {
-    os_unfair_lock_unlock(_lock)
-  }
-
-  public func `try`() -> Bool {
-    return os_unfair_lock_trylock(_lock)
-  }
-
-  deinit {
-    _lock.deinitialize(count: 1)
-    _lock.deallocate()
-  }
-}
-
+import Foundation
 
 /// An atomic variable.
 public final class UnfairLockAtomic<Value>: @unchecked Sendable {
@@ -34,7 +7,7 @@ public final class UnfairLockAtomic<Value>: @unchecked Sendable {
     _read { yield _value }
   }
 
-  private let lock: UnfairLock
+  private let lock: NSLock
   private var _value: Value
 
   /// Atomically get or set the value of the variable.

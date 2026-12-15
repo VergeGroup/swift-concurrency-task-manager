@@ -1,5 +1,4 @@
 import Foundation
-import os.lock
 
 /// A one-shot signal. Dependencies retain this signal, never the predecessor's operation.
 final class TaskCompletion: Sendable {
@@ -12,7 +11,7 @@ final class TaskCompletion: Sendable {
     var inherited: [TaskCompletion]?
   }
 
-  private let state = OSAllocatedUnfairLock(initialState: State())
+  private let state = TaskLock(initialState: State())
 
   func finish(inheriting dependencies: [TaskCompletion] = []) {
     let waiters = state.withLock { state -> [UUID: Waiter] in

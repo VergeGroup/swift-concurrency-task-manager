@@ -1,3 +1,4 @@
+#if canImport(SwiftUI)
 import SwiftUI
 
 /// A property wrapper that owns a task manager in a SwiftUI view's state.
@@ -100,4 +101,5 @@ private struct _View: View {
   
 }
 
+#endif
 #endif

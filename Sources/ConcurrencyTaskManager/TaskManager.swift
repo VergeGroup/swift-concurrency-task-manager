@@ -1,5 +1,4 @@
 import Foundation
-import os.lock
 
 /**
  A class that manages tasks by specified keys.
@@ -14,7 +13,7 @@ public final class TaskManager: Sendable {
     }
   }
 
-  private let store = OSAllocatedUnfairLock(initialState: TaskStore())
+  private let store = TaskLock(initialState: TaskStore())
 
   // MARK: Lifecycle
 
