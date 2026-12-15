@@ -1,5 +1,4 @@
 import Foundation
-import os.lock
 
 final class TaskNode: Sendable {
   private typealias Factory = @Sendable (TaskNode) async -> Void
@@ -16,7 +15,7 @@ final class TaskNode: Sendable {
   let id: UUID
   let completion = TaskCompletion()
   private let onInvalidation: @Sendable () -> Void
-  private let state: OSAllocatedUnfairLock<State>
+  private let state: TaskLock<State>
 
   init(
     id: UUID = UUID(),
@@ -27,7 +26,7 @@ final class TaskNode: Sendable {
     self.key = key
     self.id = id
     self.onInvalidation = onInvalidation
-    self.state = OSAllocatedUnfairLock(initialState: State(factory: taskFactory))
+    self.state = TaskLock(initialState: State(factory: taskFactory))
   }
 
   /// Publish dependencies before unlocking. Another submitter can already

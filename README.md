@@ -38,6 +38,20 @@ Or add it through Xcode:
 - Swift 6.0+
 - iOS 16.0+ / macOS 13.0+ / tvOS 16.0+ / watchOS 10.0+
 
+### Windows
+
+The core `ConcurrencyTaskManager` target uses Swift's `Synchronization.Mutex` on Windows.
+The `@LocalTask` property wrapper requires SwiftUI and is unavailable on Windows.
+
+On Windows 11 x64, follow the [Swift installation instructions](https://www.swift.org/install/windows/)
+and run these commands in PowerShell from the package root.
+
+```powershell
+swift --version
+swift build -c release --target ConcurrencyTaskManager
+swift test
+```
+
 ## 🎓 Core Concepts
 
 ### TaskKey

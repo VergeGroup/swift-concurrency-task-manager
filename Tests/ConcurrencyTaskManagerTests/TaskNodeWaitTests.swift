@@ -63,4 +63,17 @@ struct TaskNodeWaitTests {
     node.activate()
     await node.waitForCompletion()
   }
+
+  @Test func rejectedOperationReleasesNodeLock() async {
+    let node = TaskNode { _ in Issue.record("Invalidated node ran") }
+    #expect(node.invalidate())
+    await #expect(throws: CancellationError.self) {
+      try await node.performOperation({
+        Issue.record("Invalidated operation ran")
+      }, isolation: nil)
+    }
+    // Both calls reacquire the same lock that the throwing check just used.
+    #expect(node.isInvalidated)
+    #expect(!node.invalidate())
+  }
 }

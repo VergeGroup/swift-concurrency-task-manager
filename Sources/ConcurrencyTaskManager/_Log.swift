@@ -1,3 +1,4 @@
+#if canImport(os.log)
 import os.log
 
 enum Log {
@@ -38,3 +39,4 @@ extension OSLog {
   static let taskQueue: OSLog = makeOSLogInDebug { OSLog.init(subsystem: "org.vergegroup.taskmanager", category: "TaskQueue") }
   static let taskNode: OSLog = makeOSLogInDebug { OSLog.init(subsystem: "org.vergegroup.taskmanager", category: "TaskNode") }
 }
+#endif

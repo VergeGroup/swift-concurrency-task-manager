@@ -28,7 +28,7 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
       events.modify { $0.append("3") }
     }
 
-    try? await Task.sleep(nanoseconds: 1_000_000)
+    await manager.waitForAll()
 
     #expect(Set(events.value) == Set(["1", "2", "3"]))
 
@@ -321,6 +321,41 @@ func dummyTask<V>(_ v: V, nanoseconds: UInt64) async -> V {
 
     await releaseHead.open()
     await expectCancellation(from: running)
+  }
+
+  @Test func concurrentKeyAndHandleCancellationReleaseWaitingWork() async throws {
+    let manager = TaskManager()
+    let releaseHead = NonCooperativeGate()
+    let head = manager.task(key: "head", mode: .concurrent) { await releaseHead.wait() }
+    let released = UnfairLockAtomic(0)
+
+    let waiting = (0..<32).map { _ in
+      let probe = DeinitProbe {
+        // Reenter the manager to check that captures are released outside its lock.
+        _ = manager.count(query: .all)
+        released.modify { $0 += 1 }
+      }
+      return manager.task(key: "waiting", mode: .waitForExisting(query: .key("head"))) {
+        withExtendedLifetime(probe) {
+          _ = Issue.record("Cancelled operation ran")
+        }
+      }
+    }
+
+    await withTaskGroup(of: Void.self) { group in
+      for handle in waiting {
+        group.addTask { handle.cancel() }
+      }
+      group.addTask { manager.cancel(key: "waiting") }
+    }
+    for handle in waiting { await expectCancellation(from: handle) }
+
+    #expect(await waitUntil { released.value == waiting.count })
+    #expect(manager.count(query: .all) == 1)
+    await releaseHead.open()
+    try await head.value
+    await manager.waitForAll()
+    #expect(!manager.exists(query: .all))
   }
 
   @Test @MainActor
