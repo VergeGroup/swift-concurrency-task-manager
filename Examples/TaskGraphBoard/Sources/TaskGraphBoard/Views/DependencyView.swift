@@ -1,98 +1,85 @@
 import SwiftUI
 import TaskGraph
 
-/// Draws the plan's edges behind nodes positioned by dependency depth.
+/// Draws the entire plan so finishing tasks never moves the remaining cards.
 struct DependencyView: View {
-  let release: Release
-  let finish: (TaskNodeID) -> Void
+  let board: Board
+  @Binding var selection: TaskNodeID?
+  let edit: (Board.Edit) -> Void
 
   var body: some View {
     GeometryReader { geometry in
-      let columns = release.plan.layers
-      let columnWidth = geometry.size.width / CGFloat(columns.count)
-      let cardWidth = columnWidth - 36
-      let centers = positions(in: geometry.size, columns: columns)
-
-      ForEach(release.plan.nodes) { node in
-        if let end = centers[node.id] {
-          ForEach(Array(node.dependencies), id: \.self) { id in
-            if let start = centers[id] {
-              let middle = (start.x + end.x) / 2
-              Path { path in
-                path.move(to: CGPoint(x: start.x + cardWidth / 2, y: start.y))
-                path.addCurve(
-                  to: CGPoint(x: end.x - cardWidth / 2, y: end.y),
-                  control1: CGPoint(x: middle, y: start.y),
-                  control2: CGPoint(x: middle, y: end.y)
-                )
-              }
-              .stroke(release.remaining[id] == nil ? Color.teal : Color.secondary.opacity(0.35),
-                      lineWidth: 1.5)
+      let layout = DependencyLayout(plan: board.plan, viewport: geometry.size)
+      let selected = board.selectedNode?.id
+      ScrollViewReader { reader in
+        ScrollView([.horizontal, .vertical]) {
+          layout {
+            ForEach(board.plan.nodes) { node in
+              TaskCard(
+                node: node,
+                pending: board.remaining[node.id],
+                selected: node.id == selected,
+                select: { selection = node.id },
+                edit: edit
+              )
+              .layoutValue(key: DependencyLayout.NodeID.self, value: node.id)
+              .id(node.id)
             }
           }
+          .background { connections(layout, selection: selected) }
         }
-      }
-
-      ForEach(release.plan.nodes) { node in
-        if let point = centers[node.id] {
-          taskButton(node)
-            .frame(width: cardWidth)
-            .position(point)
+        .onChange(of: selected.flatMap { layout.centers[$0] }, initial: true) {
+          if let selected { reader.scrollTo(selected, anchor: .center) }
         }
       }
     }
   }
 
-  private func positions(
-    in size: CGSize, columns: [[Release.Plan.Node]]
-  ) -> [TaskNodeID: CGPoint] {
-    var points: [TaskNodeID: CGPoint] = [:]
-    for (column, nodes) in columns.enumerated() {
-      for (row, node) in nodes.enumerated() {
-        points[node.id] = CGPoint(
-          x: (CGFloat(column) + 0.5) * size.width / CGFloat(columns.count),
-          y: (CGFloat(row) + 0.5) * size.height / CGFloat(nodes.count)
+  private func connections(_ layout: DependencyLayout, selection: TaskNodeID?) -> some View {
+    Canvas { context, _ in
+      for node in board.plan.nodes {
+        guard let target = layout.centers[node.id] else { continue }
+        for id in node.dependencies {
+          guard let source = layout.centers[id] else { continue }
+          let start = CGPoint(x: source.x + layout.card.width / 2, y: source.y)
+          let end = CGPoint(x: target.x - layout.card.width / 2, y: target.y)
+          let selected = node.id == selection || id == selection
+          let color: Color = board.remaining[id] == nil ? .teal : selected ? .indigo : .secondary
+          context.stroke(
+            connection(from: start, to: end, cardWidth: layout.card.width),
+            with: .color(color.opacity(selected ? 0.9 : 0.45)),
+            lineWidth: selected ? 2 : 1.5
+          )
+        }
+      }
+    }
+    .accessibilityHidden(true)
+    .allowsHitTesting(false)
+  }
+
+  /// Route links that skip columns above the cards they would otherwise cross.
+  private func connection(from start: CGPoint, to end: CGPoint, cardWidth: CGFloat) -> Path {
+    Path { path in
+      path.move(to: start)
+      if end.x - start.x > cardWidth {
+        let left = CGPoint(x: start.x + 20, y: 16)
+        let right = CGPoint(x: end.x - 20, y: 16)
+        path.addArc(tangent1End: CGPoint(x: left.x, y: start.y), tangent2End: left, radius: 10)
+        path.addArc(tangent1End: left, tangent2End: right, radius: 10)
+        path.addArc(tangent1End: right, tangent2End: CGPoint(x: right.x, y: end.y), radius: 10)
+        path.addArc(tangent1End: CGPoint(x: right.x, y: end.y), tangent2End: end, radius: 10)
+        path.addLine(to: end)
+      } else {
+        let middle = (start.x + end.x) / 2
+        path.addCurve(
+          to: end,
+          control1: CGPoint(x: middle, y: start.y),
+          control2: CGPoint(x: middle, y: end.y)
         )
       }
-    }
-    return points
-  }
-
-  @ViewBuilder
-  private func taskButton(_ node: Release.Plan.Node) -> some View {
-    let remaining = release.remaining[node.id]
-    let done = remaining == nil
-    let ready = remaining?.isReady == true
-    let tint: Color = done ? .teal : ready ? .indigo : .secondary
-    let status = done ? "Done" : ready ? "Ready" : "Waiting"
-    let icon = done ? "checkmark.circle.fill" : ready ? "circle" : "clock"
-
-    let card = VStack(alignment: .leading, spacing: 9) {
-      HStack {
-        Image(systemName: node.key.rawValue)
-        Spacer()
-        Label(status, systemImage: icon)
-          .font(.caption.weight(.medium))
-          .foregroundStyle(ready ? Color.indigo : Color.secondary)
-      }
-      .foregroundStyle(tint)
-      Text(node.work).font(.headline)
-    }
-    .padding(14)
-    .frame(maxWidth: .infinity)
-    .background(tint.opacity(ready ? 0.10 : 0.05), in: .rect(cornerRadius: 12))
-    .overlay {
-      RoundedRectangle(cornerRadius: 12)
-        .stroke(tint.opacity(ready ? 0.6 : 0.25), lineWidth: ready ? 1.5 : 1)
-    }
-    .contentShape(.rect)
-
-    if ready {
-      Button { finish(node.id) } label: { card }
-        .buttonStyle(.plain)
-        .accessibilityHint("Mark as complete")
-    } else {
-      card.accessibilityElement(children: .combine)
+      path.move(to: CGPoint(x: end.x - 6, y: end.y - 4))
+      path.addLine(to: end)
+      path.addLine(to: CGPoint(x: end.x - 6, y: end.y + 4))
     }
   }
 }

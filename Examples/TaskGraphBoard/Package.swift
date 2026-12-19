@@ -9,6 +9,10 @@ let package = Package(
     .executableTarget(
       name: "TaskGraphBoard",
       dependencies: [.product(name: "TaskGraph", package: "TaskGraphPackage")]
+    ),
+    .testTarget(
+      name: "TaskGraphBoardTests",
+      dependencies: ["TaskGraphBoard", .product(name: "TaskGraph", package: "TaskGraphPackage")]
     )
   ]
 )

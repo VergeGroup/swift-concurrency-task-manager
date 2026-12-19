@@ -1,23 +1,9 @@
 import TaskGraph
 
-/// The original graph keeps the layout stable as the working copy shrinks.
-struct Release: Codable {
-  /// Keys group work by its role in the release.
-  enum Part: String, Codable {
-    case audio = "waveform"
-    case cover = "photo"
-    case notes = "note.text"
-    case publication = "dot.radiowaves.left.and.right"
-    case promotion = "paperplane"
-  }
-
-  typealias Plan = TaskGraph<Part, String>
-
-  let plan: Plan
-  var remaining: Plan
-
-  init() {
-    plan = Plan {
+extension Board {
+  /// A sample with parallel branches, a three-way join and a final split.
+  static var podcast: Board {
+    let plan = Plan {
       Parallel {
         Serial {
           Step(key: .audio, work: "Edit audio")
@@ -38,6 +24,6 @@ struct Release: Codable {
         Step(key: .promotion, work: "Share link")
       }
     }
-    remaining = plan
+    return Board(plan: plan)
   }
 }

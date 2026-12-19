@@ -54,7 +54,7 @@ swift test
 
 ## TaskGraph
 
-Choose the **TaskGraph** library product to describe work before deciding who will perform it. The target has no dependency on `ConcurrencyTaskManager` or SwiftUI. The [macOS task board](Examples/TaskGraphBoard) uses this product alone.
+Choose the **TaskGraph** library product to describe work before deciding who will perform it. The target has no dependency on `ConcurrencyTaskManager` or SwiftUI. The [macOS task board](Examples/TaskGraphBoard) uses this product alone to build, edit, save and complete a graph from scratch.
 
 ```swift
 import TaskGraph
@@ -75,7 +75,7 @@ The outer block is serial. Editing and uploading the cover can begin together. U
 
 - Use `if`, `if/else` and `for` to choose steps when building the plan. Empty groups add no dependencies.
 - Embed a previously built graph to reuse a workflow. Each placement creates fresh IDs. Copying or decoding a graph preserves its IDs.
-- For an arbitrary DAG, start with `TaskGraph<Key, Work>()`. Use `try graph.insert(key:work:dependsOn:)` with the IDs returned by earlier insertions. This keeps cycles out of the graph.
+- For an arbitrary DAG, start with `TaskGraph<Key, Work>()`. Use `try graph.insert(key:work:dependsOn:)` with the IDs returned by earlier insertions. Use `try graph.setDependencies([a, b], for: c)` to replace C's prerequisites, even if A or B was added later. The graph preserves node IDs and rejects cycles without applying the edit.
 
 ### Advance a copy
 
@@ -93,11 +93,13 @@ let data = try JSONEncoder().encode(remaining)
 let restored = try JSONDecoder().decode(TaskGraph<String, String>.self, from: data)
 ```
 
-A board can render `plan.nodes` in declaration order or `plan.layers` by dependency depth. Use `remaining[node.id]` to inspect each item's outstanding dependencies. Nodes in the same layer can become ready at different times. The original plan retains the layout as items disappear from the copy. If the UI needs completed items after a restart, save both values together. Use value types for independent copies of mutable payloads.
+A board can render `plan.nodes` in topological order or `plan.layers` by dependency depth. Use `remaining[node.id]` to inspect each item's outstanding dependencies. Nodes in the same layer can become ready at different times. The original plan retains the layout as items disappear from the copy. If the UI needs completed items after a restart, save both values together. Use value types for independent copies of mutable payloads.
 
 | Operation | Effect |
 | --- | --- |
 | `readyIDs` | All nodes with no outstanding prerequisites. A consumer tracks any already in flight. |
+| `setDependencies(ids, for: id)` | Replaces a node's prerequisites and reorders nodes only when necessary. Passing an empty set makes it ready. |
+| `descendants(of: id)` | Returns all direct and indirect dependents, useful for excluding invalid prerequisites in an editor. |
 | `finish(id)` | Removes a ready node and returns just the newly ready IDs. Rejects blocked nodes. |
 | `cancel(id)` | Skips a node and passes its prerequisites to its successors. For A → B → C, skipping B leaves A → C. |
 | `update(id, work:)` | Replaces the payload while preserving identity, key and edges. |

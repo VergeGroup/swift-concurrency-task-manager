@@ -15,6 +15,8 @@ public struct TaskNodeID: Hashable, Codable, Sendable {
 public enum TaskGraphError: Error, Equatable {
   /// The node was removed or belongs to a different graph.
   case unknownNode(TaskNodeID)
+  /// The proposed dependencies would make this node wait for itself.
+  case cyclicDependency(TaskNodeID)
   /// The node cannot finish while a prerequisite remains.
   case unresolvedDependencies(TaskNodeID)
 }
@@ -38,8 +40,8 @@ public struct TaskGraph<Key, Work> {
     public var isReady: Bool { dependencies.isEmpty }
   }
 
-  // Entries retain their insertion order for UI and serialization. Removed IDs
-  // are compacted in batches so finishing a long chain doesn't shift every item.
+  // Keep prerequisites before dependents for layout, composition and coding.
+  // Compact removed IDs in batches so finishing a chain doesn't shift every item.
   private var order: [TaskNodeID] = []
   private var entries: [TaskNodeID: Node] = [:]
   private var successors: [TaskNodeID: Set<TaskNodeID>] = [:]
@@ -50,10 +52,12 @@ public struct TaskGraph<Key, Work> {
   /// Creates an empty graph.
   public init() {}
 
-  /// All remaining nodes in insertion order.
+  /// All remaining nodes in topological order.
+  ///
+  /// Nodes stay in insertion order until a dependency edit requires reordering.
   public var nodes: [Node] { order.compactMap { entries[$0] } }
 
-  /// Groups nodes by dependency depth, preserving insertion order within each layer.
+  /// Groups nodes by dependency depth, preserving their order within each layer.
   ///
   /// The first layer contains all ready nodes. Each later node is placed one
   /// layer after its deepest prerequisite. These layers are useful for layout.
@@ -112,6 +116,67 @@ public struct TaskGraph<Key, Work> {
   public mutating func update(_ id: TaskNodeID, work: Work) throws {
     guard entries[id] != nil else { throw TaskGraphError.unknownNode(id) }
     entries[id]?.work = work
+  }
+
+  /// The nodes that depend on this node, directly or through other nodes.
+  ///
+  /// None of these nodes can be a prerequisite of `id`. An absent node has no descendants.
+  public func descendants(of id: TaskNodeID) -> Set<TaskNodeID> {
+    var result: Set<TaskNodeID> = []
+    var stack = [id]
+    while let current = stack.popLast() {
+      for next in successors[current] ?? [] where result.insert(next).inserted {
+        stack.append(next)
+      }
+    }
+    return result
+  }
+
+  /// Replaces a node's prerequisites without changing its identity or dependents.
+  ///
+  /// The new prerequisites may include nodes added later. Pass an empty set to
+  /// make the node ready. A rejected edit leaves the entire graph unchanged.
+  ///
+  /// - Throws: ``TaskGraphError/unknownNode(_:)`` if any ID is missing, or
+  ///   ``TaskGraphError/cyclicDependency(_:)`` if the node would wait for itself.
+  public mutating func setDependencies(
+    _ dependencies: Set<TaskNodeID>, for id: TaskNodeID
+  ) throws {
+    guard let node = entries[id] else { throw TaskGraphError.unknownNode(id) }
+    guard dependencies != node.dependencies else { return }
+    let added = dependencies.subtracting(node.dependencies)
+    for predecessor in added where entries[predecessor] == nil {
+      throw TaskGraphError.unknownNode(predecessor)
+    }
+    // Every path runs forward in order. Only a prerequisite at or after the
+    // target can introduce a cycle or require a change to the order.
+    if !added.isEmpty,
+      let last = order.lastIndex(where: added.contains),
+      let first = order[...last].firstIndex(of: id)
+    {
+      let affected = descendants(of: id).union([id])
+      guard affected.isDisjoint(with: added) else {
+        throw TaskGraphError.cyclicDependency(id)
+      }
+      // Shift the target and its descendants past the new prerequisites.
+      // Keep both groups in their original relative order.
+      let range = first...last
+      let slice = order[range]
+      let before = slice.filter { !affected.contains($0) }
+      order.replaceSubrange(range, with: before + slice.filter(affected.contains))
+    }
+    for predecessor in node.dependencies.subtracting(dependencies) {
+      successors[predecessor]?.remove(id)
+    }
+    for predecessor in added {
+      successors[predecessor, default: []].insert(id)
+    }
+    entries[id]?.dependencies = dependencies
+    if dependencies.isEmpty {
+      readyIDs.insert(id)
+    } else {
+      readyIDs.remove(id)
+    }
   }
 
   /// Removes ready work and returns the nodes that just became ready.

@@ -55,7 +55,9 @@ import Testing
     #expect(graph.isEmpty)
   }
 
-  @Test func allFourNodeDAGsPreserveOrderingWhenAStepIsSkipped() throws {
+  private func forEachFourNodeDAG(
+    _ check: (Graph, [TaskNodeID], [Set<TaskNodeID>]) throws -> Void
+  ) throws {
     // There are six possible forward edges between four ordered nodes.
     // Model reachability independently of the graph's reverse-edge index.
     for mask in 0..<(1 << 6) {
@@ -78,6 +80,41 @@ import Testing
         ancestors.append(reachable)
       }
 
+      try check(graph, ids, ancestors)
+    }
+  }
+
+  @Test func allFourNodeDAGsSupportEveryReplacementOrRejectACycle() throws {
+    try forEachFourNodeDAG { graph, ids, ancestors in
+      for id in ids {
+        // Include the target in the candidate sets to exercise self-links.
+        for mask in 0..<(1 << ids.count) {
+          let sources = ids.indices.filter { mask & (1 << $0) != 0 }
+          let dependencies = Set(sources.map { ids[$0] })
+          var copy = graph
+          if sources.contains(where: { ids[$0] == id || ancestors[$0].contains(id) }) {
+            try #require(throws: TaskGraphError.cyclicDependency(id)) {
+              try copy.setDependencies(dependencies, for: id)
+            }
+            try #require(copy == graph)
+            continue
+          }
+
+          try copy.setDependencies(dependencies, for: id)
+          for node in copy.nodes {
+            let expected = node.id == id ? dependencies : graph[node.id]?.dependencies
+            try #require(node.dependencies == expected)
+            try #require(copy.readyIDs.contains(node.id))
+            try copy.finish(node.id)
+          }
+          try #require(copy.isEmpty)
+        }
+      }
+    }
+  }
+
+  @Test func allFourNodeDAGsPreserveOrderingWhenAStepIsSkipped() throws {
+    try forEachFourNodeDAG { graph, ids, ancestors in
       for skipped in ids {
         var copy = graph
         try copy.cancel(skipped)
