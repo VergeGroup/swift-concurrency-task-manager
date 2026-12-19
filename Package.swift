@@ -13,12 +13,15 @@ let package = Package(
   ],
   products: [
     // Products define the executables and libraries a package produces, making them visible to other packages.
+    .library(name: "TaskGraph", targets: ["TaskGraph"]),
     .library(
       name: "ConcurrencyTaskManager",
       targets: ["ConcurrencyTaskManager"]
     )
   ],
   targets: [
+    .target(name: "TaskGraph"),
+    .testTarget(name: "TaskGraphTests", dependencies: ["TaskGraph"]),
     .target(name: "ConcurrencyTaskManager"),
     .testTarget(
       name: "ConcurrencyTaskManagerTests",
